@@ -70,10 +70,12 @@
 
         <section v-if="section === 'trends' && selectedUser" class="card">
           <div class="staff-section-title">{{ selectedUser }} · 历史指标走势（原始数值）</div>
-          <el-select v-model="trendMetric" filterable placeholder="选择指标" style="width:260px;margin-bottom:12px">
+          <el-select v-model="trendMetric" filterable placeholder="选择指标" style="width:260px;margin-bottom:6px">
             <el-option v-for="item in metricOptions" :key="item.key" :label="item.name" :value="item.key" />
           </el-select>
-          <el-table :data="trendRows" stripe size="small">
+          <div v-if="trendRows.length" ref="trendChartRef" class="trend-chart"></div>
+          <el-empty v-else description="该账号暂无此指标的连续记录，无法绘制趋势" :image-size="70" />
+          <el-table v-if="trendRows.length" :data="trendRows" stripe size="small" style="margin-top:12px">
             <el-table-column prop="date" label="记录日期" min-width="175"/>
             <el-table-column prop="value" label="检测结果" min-width="130"/>
           </el-table>
@@ -168,9 +170,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import * as echarts from 'echarts'
 import { auth, api, staffApi } from '../api/index.js'
 
 const route = useRoute()
@@ -191,6 +194,8 @@ const catalog = ref([])
 const checkTypes = ref({})
 const auditLogs = ref([])
 const trendMetric = ref('fast_glucose')
+const trendChartRef = ref(null)
+let trendChart = null
 const trendRows = computed(() => records.value.slice().reverse().filter(r => typeof r.parsed_data?.[trendMetric.value] === 'number').map(r => ({date: r.record_time, value: r.parsed_data[trendMetric.value]})))
 const saving = ref(false)
 const editorVisible = ref(false)
@@ -206,6 +211,61 @@ const metricOptions = computed(() => [
   ...catalog.value.map(x => ({ key: x.key, name: `${x.name}（${x.unit || '无单位'}）` }))
 ])
 const metricName = (key) => metricOptions.value.find(x => x.key === key)?.name?.split('（')[0] || key
+
+function drawTrendChart() {
+  const el = trendChartRef.value
+  if (!el) return
+  if (!trendChart || trendChart.getDom() !== el) {
+    trendChart?.dispose()
+    trendChart = echarts.init(el)
+  }
+  const rows = trendRows.value
+  if (!rows.length) { trendChart.clear(); return }
+  const metric = catalog.value.find(x => x.key === trendMetric.value) || {}
+  const low = metric.low
+  const high = metric.high
+  const markLine = []
+  const markArea = []
+  if (typeof high === 'number') {
+    markLine.push({ yAxis: high, lineStyle: { color: '#b45309', type: 'dashed', width: 1.5 }, label: { formatter: `上限 ${high}`, position: 'insideEndTop', fontSize: 11, color: '#b45309' } })
+  }
+  if (typeof low === 'number') {
+    markLine.push({ yAxis: low, lineStyle: { color: '#b45309', type: 'dashed', width: 1.5 }, label: { formatter: `下限 ${low}`, position: 'insideEndBottom', fontSize: 11, color: '#b45309' } })
+  }
+  if (typeof low === 'number' && typeof high === 'number') {
+    markArea.push([{ yAxis: low, itemStyle: { color: 'rgba(5,150,105,.08)' } }, { yAxis: high, itemStyle: { color: 'rgba(5,150,105,.08)' } }])
+  }
+  trendChart.setOption({
+    title: { text: `${metricName(trendMetric.value)}${metric.unit ? '（' + metric.unit + '）' : ''}`, left: 'center', textStyle: { fontSize: 14, fontWeight: 600, color: '#0f172a' } },
+    tooltip: { trigger: 'axis', backgroundColor: 'rgba(255,255,255,.96)', borderColor: '#e6ebf1', textStyle: { color: '#1e293b', fontSize: 13 } },
+    grid: { left: 56, right: 26, top: 56, bottom: 36 },
+    xAxis: {
+      type: 'category', boundaryGap: false,
+      data: rows.map(r => r.date.slice(0, 10)),
+      axisLine: { lineStyle: { color: '#e6ebf1' } },
+      axisLabel: { color: '#64748b' },
+      axisTick: { show: false }
+    },
+    yAxis: {
+      type: 'value', scale: true, name: metric.unit || '',
+      nameTextStyle: { color: '#64748b' },
+      axisLine: { show: false },
+      axisLabel: { color: '#64748b' },
+      splitLine: { lineStyle: { color: '#f0f4f8' } }
+    },
+    series: [{
+      type: 'line', name: metricName(trendMetric.value),
+      data: rows.map(r => r.value), smooth: true,
+      symbol: 'circle', symbolSize: 9,
+      label: { show: true, position: 'top', color: '#0e7490', fontSize: 12, fontWeight: 600 },
+      lineStyle: { color: '#0e7490', width: 3, shadowBlur: 10, shadowColor: 'rgba(14,116,144,.35)' },
+      itemStyle: { color: '#0e7490', borderColor: '#fff', borderWidth: 2 },
+      areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: 'rgba(20,184,166,.30)' }, { offset: 1, color: 'rgba(20,184,166,0)' }]) },
+      markLine: markLine.length ? { silent: true, symbol: 'none', data: markLine } : undefined,
+      markArea: markArea.length ? { silent: true, data: markArea } : undefined
+    }]
+  }, true)
+}
 const checkTypeName = (k) => checkTypes.value[k] || k || '未分类'
 const metricRows = computed(() => {
   const data = selectedRecord.value?.parsed_data || {}
@@ -324,6 +384,7 @@ async function removeRecord() {
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', () => trendChart?.resize())
   try {
     const profile = await auth.profile()
     role.value = profile?.role ?? profile?.profile?.role ?? 'user'
@@ -340,7 +401,13 @@ onMounted(async () => {
 })
 watch(section, async (value) => {
   selectedRecord.value = null
+  if (value !== 'trends' && trendChart) { trendChart.dispose(); trendChart = null }
   if (isAdmin.value && value === 'audit') await loadAudit()
+})
+
+watch([trendMetric, trendRows, () => section.value, selectedUser], async () => {
+  await nextTick()
+  drawTrendChart()
 })
 </script>
 
@@ -376,6 +443,7 @@ watch(section, async (value) => {
 .diagnosis-item p { white-space:pre-wrap; margin:6px 0; }
 .hint { color:#64748b; font-size:12px; }
 .edit-scroll { max-height:65vh; overflow:auto; }
+.trend-chart { width:100%; height:300px; margin-top:8px; }
 .edit-line { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
 .edit-line :deep(.el-select),.edit-line :deep(.el-input) { flex:1; min-width:0; }
 .extra-section { margin-top:18px; }
