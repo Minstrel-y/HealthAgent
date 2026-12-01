@@ -12,7 +12,7 @@ from config import (
     WECHAT_REDIRECT_URI,
     WECHAT_SECRET,
 )
-from schemas import LoginIn, ProfileIn, RegisterIn, TokenOut, WechatConfirmIn
+from schemas import ChangePasswordIn, LoginIn, ProfileIn, RegisterIn, TokenOut, WechatConfirmIn
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -20,22 +20,55 @@ AVATAR_MAX_BYTES = 3 * 1024 * 1024  # 头像最多 3MB
 ALLOWED_IMG = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
 
 
+def _issue_token(username: str) -> TokenOut:
+    """统一签发：带当前 token_version，返回真实角色与强制改密标志。"""
+    row = db.get_credential(username)
+    version = row["token_version"] if row else 0
+    return TokenOut(
+        access_token=create_token(username, version),
+        username=username,
+        role=(row["role"] if row else "user"),
+        must_change_password=bool(row["must_change_password"]) if row else False,
+    )
+
+
 @router.post("/register", response_model=TokenOut)
 def register(body: RegisterIn):
+    """普通用户自助注册，免审批。role 写死 user，不接受外部传入，
+    医生 / 管理员 / 超级管理员只能由 super_admin 后台开通。"""
     username = (body.username or "").strip()
     if not username or len(body.password or "") < 6:
         raise HTTPException(400, "用户名不能为空，密码至少 6 位")
-    if not db.create_user(username, body.password):
+    if not db.create_user(username, body.password, role="user", must_change_password=False):
         raise HTTPException(400, "用户名已存在")
-    return TokenOut(access_token=create_token(username), username=username)
+    return _issue_token(username)
 
 
 @router.post("/login", response_model=TokenOut)
 def login(body: LoginIn):
     username = (body.username or "").strip()
+    row = db.get_credential(username)
+    if not row or not row["enabled"]:
+        raise HTTPException(401, "账号或密码错误")
     if not db.verify_user(username, body.password):
         raise HTTPException(401, "账号或密码错误")
-    return TokenOut(access_token=create_token(username), username=username)
+    # 登录只查 enabled，不拦 must_change_password——否则用户永远拿不到 token 去改密，形成死锁。
+    return _issue_token(username)
+
+
+@router.post("/change-password")
+def change_password(body: ChangePasswordIn):
+    """首次强制改密：用 用户名+旧密码 校验，不依赖 token（避免 428 死锁）。
+
+    成功后清 must_change_password 并递增 token_version，迫使旧 token 失效、重新登录。
+    """
+    username = (body.username or "").strip()
+    row = db.get_credential(username)
+    if not row or not db.change_password(username, body.old_password, body.new_password):
+        raise HTTPException(400, "用户名或原密码错误")
+    db.bump_token_version(username)
+    db.audit_events("system", "user.change_password", username)
+    return {"ok": True, "must_change_password": False}
 
 
 @router.get("/me")
@@ -117,11 +150,21 @@ def wechat_poll(ticket: str):
         raise HTTPException(404, "二维码不存在")
     if s["status"] != "confirmed":
         return {"status": s["status"]}
+    username = s["username"]
+    cred = db.get_credential(username)
+    if not cred or not cred["enabled"]:
+        raise HTTPException(403, "账号已被停用，请联系管理员")
+    # 微信不能登录特权账号：非 user 角色拒绝，提示改用账号密码。
+    if (cred["role"] or "user") != "user":
+        raise HTTPException(403, "该账号需使用账号密码登录")
+    token = _issue_token(username)
     return {
         "status": "confirmed",
-        "access_token": create_token(s["username"]),
+        "access_token": token.access_token,
         "token_type": "bearer",
-        "username": s["username"],
+        "username": username,
+        "role": token.role,
+        "must_change_password": token.must_change_password,
     }
 
 
@@ -142,8 +185,12 @@ def wechat_confirm(body: WechatConfirmIn):
             db.update_profile(username, {"nickname": "微信用户", "avatar": ""})
     if not username:
         raise HTTPException(500, "登录失败，请重试")
+    cred = db.get_credential(username)
+    # 微信自助建号只能是 user；已有非 user 账号经 openid 命中时也拒绝，防止微信登录特权号。
+    if not cred or (cred["role"] or "user") != "user" or not cred["enabled"]:
+        raise HTTPException(403, "该账号无法使用微信登录，请用账号密码")
     db.confirm_wechat_session(body.ticket, username, body.openid or "")
-    return TokenOut(access_token=create_token(username), username=username)
+    return _issue_token(username)
 
 
 @router.get("/wechat/callback")
