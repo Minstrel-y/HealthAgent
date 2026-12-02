@@ -78,6 +78,7 @@ htmlcov/
 # 6. 数据库文件
 # ==========================================
 *.db
+!backend/health.db
 *.sqlite
 *.sqlite3
 *.db-shm
