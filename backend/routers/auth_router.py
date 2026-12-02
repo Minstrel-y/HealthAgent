@@ -1,14 +1,14 @@
-from datetime import datetime
 import logging
 import re
+import secrets
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 import db
 from auth import create_token, current_user
-from config import AVATAR_DIR
-from schemas import LoginIn, PhoneCodeRequest, PhoneLoginIn, ProfileIn, RegisterIn, TokenOut
-from rbac import validate_registration_role, verify_login_role
+from config import AI_PROVIDER, APP_ENV, AVATAR_DIR, OPERATOR_NAME, PHONE_LOGIN_ENABLED, PRIVACY_POLICY_URL
+from schemas import ConsentIn, LoginIn, PasswordChangeIn, PhoneCodeRequest, PhoneLoginIn, ProfileIn, RegisterIn, TokenOut
+from rbac import Actor, current_actor, validate_registration_role, verify_login_role
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 logger = logging.getLogger("uvicorn.error")
@@ -20,8 +20,11 @@ ALLOWED_IMG = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"
 @router.post("/register", response_model=TokenOut)
 def register(body: RegisterIn):
     username = (body.username or "").strip()
-    if not username or len(body.password or "") < 6:
-        raise HTTPException(400, "用户名不能为空，密码至少 6 位")
+    if not re.fullmatch(r"\w{3,32}", username):
+        raise HTTPException(400, "账号需为 3–32 位中文、字母、数字或下划线")
+    min_password = 10 if APP_ENV == "production" else 6
+    if len(body.password or "") < min_password:
+        raise HTTPException(400, f"密码至少 {min_password} 位")
     role = validate_registration_role(body.role)
     if not db.create_user(username, body.password, role=role):
         raise HTTPException(400, "用户名已存在")
@@ -31,9 +34,18 @@ def register(body: RegisterIn):
 @router.post("/login", response_model=TokenOut)
 def login(body: LoginIn):
     username = (body.username or "").strip()
+    retry_after = db.login_retry_after(username)
+    if retry_after:
+        raise HTTPException(429, f"登录尝试过多，请 {retry_after} 秒后重试")
     if not db.verify_user(username, body.password):
+        db.record_login_failure(username)
         raise HTTPException(401, "账号或密码错误")
-    verified_role = verify_login_role(username, body.role)
+    try:
+        verified_role = verify_login_role(username, body.role)
+    except HTTPException:
+        db.record_login_failure(username)
+        raise
+    db.clear_login_failures(username)
     return TokenOut(access_token=create_token(username), username=username, role=verified_role)
 
 
@@ -44,6 +56,8 @@ def _valid_phone(phone: str) -> bool:
 @router.post("/phone/send-code")
 def send_phone_code(body: PhoneCodeRequest):
     """本地演示：验证码只打印到后端终端，不调用短信服务。"""
+    if not PHONE_LOGIN_ENABLED:
+        raise HTTPException(503, "手机号登录尚未接入正式短信服务")
     if not _valid_phone(body.phone):
         raise HTTPException(400, "请输入有效的 11 位手机号")
     code, retry_after = db.issue_phone_code(body.phone)
@@ -56,12 +70,20 @@ def send_phone_code(body: PhoneCodeRequest):
 
 @router.post("/phone/login", response_model=TokenOut)
 def phone_login(body: PhoneLoginIn):
+    if not PHONE_LOGIN_ENABLED:
+        raise HTTPException(503, "手机号登录尚未接入正式短信服务")
     if not _valid_phone(body.phone) or not re.fullmatch(r"\d{6}", body.code or ""):
         raise HTTPException(400, "请输入有效的手机号和 6 位验证码")
     if not db.consume_phone_code(body.phone, body.code):
         raise HTTPException(401, "验证码错误或已过期，请重新获取")
     username = db.ensure_phone_user(body.phone)
     return TokenOut(access_token=create_token(username), username=username, role="user")
+
+
+@router.get("/methods")
+def auth_methods():
+    return {"account": True, "phone": PHONE_LOGIN_ENABLED, "ai_provider": AI_PROVIDER,
+            "operator_name": OPERATOR_NAME, "privacy_policy_url": PRIVACY_POLICY_URL}
 
 
 @router.get("/me")
@@ -73,6 +95,25 @@ def me(username: str = Depends(current_user)):
 @router.get("/profile")
 def get_profile(username: str = Depends(current_user)):
     return db.get_profile(username)
+
+
+@router.put("/consents")
+def update_consents(body: ConsentIn, actor: Actor = Depends(current_actor)):
+    try:
+        return db.update_user_consents(actor.username, body.health_data, body.external_ai)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.put("/password")
+def change_password(body: PasswordChangeIn, username: str = Depends(current_user)):
+    if len(body.new_password) < 10:
+        raise HTTPException(400, "新密码至少 10 位")
+    if body.new_password == body.current_password:
+        raise HTTPException(400, "新密码不能与旧密码相同")
+    if not db.change_user_password(username, body.current_password, body.new_password):
+        raise HTTPException(400, "当前密码错误")
+    return {"ok": True, "message": "密码已修改，请重新登录"}
 
 
 @router.put("/profile")
@@ -90,15 +131,20 @@ async def upload_avatar(file: UploadFile = File(...), username: str = Depends(cu
     """上传头像，返回可访问 URL。"""
     if file.content_type not in ALLOWED_IMG:
         raise HTTPException(400, "仅支持 png / jpg / webp / gif 图片")
-    data = await file.read()
+    data = await file.read(AVATAR_MAX_BYTES + 1)
     if len(data) > AVATAR_MAX_BYTES:
         raise HTTPException(400, "图片不能超过 3MB")
-
-    ext = (file.filename or "avatar.png").rsplit(".", 1)[-1].lower()
-    if ext not in ("png", "jpg", "jpeg", "webp", "gif"):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         ext = "png"
-    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    name = f"{username}_{stamp}.{ext}"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif data.startswith((b"GIF87a", b"GIF89a")):
+        ext = "gif"
+    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        raise HTTPException(400, "图片文件内容无效")
+    name = f"{secrets.token_hex(16)}.{ext}"
     (AVATAR_DIR / name).write_bytes(data)
     url = f"/uploads/avatars/{name}"
     db.update_profile(username, {"avatar": url})

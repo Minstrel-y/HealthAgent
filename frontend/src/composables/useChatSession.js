@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 /**
  * ChatBox 共享会话：灵宝面板、AI 问答页、报告概览页三处复用同一个 ChatBox 组件，
  * 通过这个模块级单例共用同一份消息数组，实现「实时同步 + 不互相覆盖」。
- * 按用户名隔离到各自的 localStorage 键，刷新后恢复；不同账号互不串台。
+ * 按用户名隔离到各自的 sessionStorage 键，当前浏览器会话内恢复。
  */
 const storageKey = () => `ha_chat_${localStorage.getItem('ha_user') || 'guest'}`
 
@@ -16,8 +16,9 @@ function read() {
   const u = localStorage.getItem('ha_user') || 'guest'
   if (u !== loadedUser) {
     loadedUser = u
+    localStorage.removeItem(storageKey()) // 清理旧版本保存在长期存储中的健康问答
     try {
-      const arr = JSON.parse(localStorage.getItem(storageKey()) || '[]')
+      const arr = JSON.parse(sessionStorage.getItem(storageKey()) || '[]')
       messages.value = (Array.isArray(arr) ? arr : [])
         .filter((m) => m && (m.role === 'user' || m.role === 'ai') && typeof m.content === 'string')
         .map((m) => ({ role: m.role, content: m.content }))
@@ -31,11 +32,19 @@ function read() {
 function persist() {
   try {
     // 打字机过程中用 m.full 存完整内容，避免刷新后只剩半句
-    localStorage.setItem(
+    sessionStorage.setItem(
       storageKey(),
       JSON.stringify(messages.value.map((m) => ({ role: m.role, content: m.full || m.content })))
     )
   } catch { /* 隐私模式 / 配额满等异常时静默忽略 */ }
+}
+
+export function clearChatSession() {
+  clearTimeout(saveTimer)
+  sessionStorage.removeItem(storageKey())
+  localStorage.removeItem(storageKey())
+  messages.value = []
+  loadedUser = null
 }
 
 let bound = false

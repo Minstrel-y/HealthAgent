@@ -9,10 +9,10 @@
 
 :root {
   /* 品牌与语义色（青蓝 teal 系：专业、可信、比纯医院蓝更克制） */
-  --brand: #0e7490;
-  --brand-deep: #115e59;
-  --brand-soft: #e6f4f6;
-  --accent: #2dd4bf;
+  --brand: #176b78;
+  --brand-deep: #124b59;
+  --brand-soft: #e8f1f2;
+  --accent: #63aeb0;
 
   --ok: #059669;
   --ok-bg: #ecfdf5;
@@ -31,18 +31,18 @@
   --line: #e6ebf1;
   --line-soft: #f0f4f8;
   --surface: #ffffff;
-  --canvas: #f4f7fa;
+  --canvas: #f3f6f7;
 
   /* 圆角 / 阴影 / 间距 */
   --r-sm: 10px;
   --r-md: 14px;
-  --r-lg: 18px;
-  --r-xl: 24px;
+  --r-lg: 14px;
+  --r-xl: 18px;
   /* 界面字号缩放：用户在「个人设置」里拖动滑块时由 JS 改写，全站文字同步变化 */
   --font-scale: 1;
   --sh-xs: 0 1px 2px rgba(16, 24, 40, .04);
   --sh-sm: 0 1px 2px rgba(16, 24, 40, .04), 0 6px 16px -8px rgba(16, 24, 40, .10);
-  --sh-md: 0 2px 4px rgba(16, 24, 40, .04), 0 12px 28px -12px rgba(16, 24, 40, .16);
+  --sh-md: 0 3px 14px rgba(19, 50, 58, .07);
   --sh-lg: 0 18px 45px -20px rgba(16, 24, 40, .28);
   --sp-1: 4px;
   --sp-2: 8px;
@@ -100,10 +100,9 @@ body::before {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(980px 480px at 8% -14%, rgba(120, 170, 235, .22), transparent 60%),
-    radial-gradient(820px 420px at 102% -8%, rgba(110, 200, 225, .18), transparent 58%),
-    radial-gradient(900px 520px at 50% 118%, rgba(140, 185, 240, .16), transparent 62%),
-    linear-gradient(180deg, rgba(233, 241, 250, .9) 0%, rgba(228, 238, 249, .9) 100%);
+    radial-gradient(900px 460px at 8% -14%, rgba(124, 174, 177, .12), transparent 62%),
+    radial-gradient(760px 400px at 102% -8%, rgba(139, 180, 185, .10), transparent 60%),
+    linear-gradient(180deg, #f5f8f8 0%, #eef3f4 100%);
 }
 
 /* 滚动条 */

@@ -16,18 +16,97 @@
         <div class="card staff-summary"><b>当前选中</b><strong>{{ records.length }}</strong><small>该账号体检报告数</small></div>
         <div class="card staff-summary"><b>{{ isAdmin ? '数据管理' : '诊断管理' }}</b><strong>{{ isAdmin ? '管理员' : '医生' }}</strong><small>{{ isAdmin ? '只修改数据，不签署诊断' : '只追加诊断，不修改数据' }}</small></div>
       </section>
+      <section v-if="section === 'dashboard' && !isAdmin" class="card review-queue">
+        <div class="flex-between"><div class="staff-section-title">报告解读申请 · 待处理队列</div><el-button size="small" @click="loadReviewQueue">刷新</el-button></div>
+        <div class="review-queue-tools">
+          <el-radio-group v-model="reviewStatus" size="small">
+            <el-radio-button value="pending">待接单</el-radio-button>
+            <el-radio-button value="in_progress">处理中</el-radio-button>
+            <el-radio-button value="completed">已回复</el-radio-button>
+          </el-radio-group>
+          <span class="hint">共 {{ reviewRows.length }} 条</span>
+        </div>
+        <el-table :data="reviewRows" size="small" stripe max-height="310" v-loading="reviewsLoading">
+          <el-table-column label="申请时间" prop="created_at" min-width="155" />
+          <el-table-column label="患者 / 报告" min-width="150">
+            <template #default="{ row }">{{ row.nickname || row.username }}<div class="hint">#{{ row.record_id }} · {{ row.parsed_data?._exam_date || row.record_time?.slice(0, 10) }}</div></template>
+          </el-table-column>
+          <el-table-column label="咨询问题" min-width="240" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.status === 'pending' ? '接单后可查看' : row.question }}</template>
+          </el-table-column>
+          <el-table-column label="负责医生" min-width="120"><template #default="{ row }">{{ row.doctor_username || '待接单' }}</template></el-table-column>
+          <el-table-column label="操作" width="150" fixed="right">
+            <template #default="{ row }">
+              <el-button v-if="row.status !== 'pending'" link type="primary" @click="openReview(row)">查看</el-button>
+              <el-button v-if="row.status === 'pending'" link type="success" @click="claimReview(row)">接单</el-button>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="当前没有该状态的申请" /></template>
+        </el-table>
+      </section>
       <section v-if="section === 'audit' && isAdmin" class="card" style="margin-bottom:16px">
         <div class="flex-between"><b>管理员操作日志</b><el-button size="small" @click="loadAudit">刷新</el-button></div>
         <el-table :data="auditLogs" size="small" stripe max-height="560">
           <el-table-column prop="created_at" label="时间" min-width="165" />
           <el-table-column prop="actor_username" label="操作人" min-width="110" />
-          <el-table-column prop="action" label="操作类型" min-width="180" />
+          <el-table-column label="操作类型" min-width="180"><template #default="{ row }">{{ auditActionText(row.action) }}</template></el-table-column>
           <el-table-column prop="target_username" label="目标用户" min-width="120" />
           <el-table-column prop="record_id" label="记录编号" width="100" />
         </el-table>
         <el-empty v-if="!auditLogs.length" description="暂无操作记录" />
       </section>
-      <div v-if="section !== 'audit'" class="staff-layout">
+      <section v-if="section === 'users' && isAdmin" class="card user-management">
+        <div class="flex-between user-management-head">
+          <div><div class="staff-section-title">用户管理</div><p class="hint">查看账号、调整角色及管理账号数据</p></div>
+          <el-button @click="loadManagedUsers">刷新</el-button>
+        </div>
+        <div class="user-stats">
+          <div><span>全部账号</span><strong>{{ userStats.total }}</strong></div>
+          <div><span>普通用户</span><strong>{{ userStats.user }}</strong></div>
+          <div><span>医生</span><strong>{{ userStats.doctor }}</strong></div>
+          <div><span>管理员</span><strong>{{ userStats.admin }}</strong></div>
+        </div>
+        <div class="user-filters">
+          <el-input v-model="userQuery" clearable placeholder="搜索账号、姓名或手机号" @keyup.enter="searchManagedUsers" @clear="searchManagedUsers" />
+          <el-select v-model="userRole" placeholder="全部角色" @change="searchManagedUsers">
+            <el-option label="全部角色" value="" />
+            <el-option label="普通用户" value="user" />
+            <el-option label="医生" value="doctor" />
+            <el-option label="管理员" value="admin" />
+          </el-select>
+          <el-button type="primary" @click="searchManagedUsers">查询</el-button>
+        </div>
+        <el-table v-loading="usersLoading" :data="managedUsers" stripe size="small" style="width:100%">
+          <el-table-column label="账号 / 姓名" min-width="160">
+            <template #default="{ row }"><strong>{{ row.nickname || row.username }}</strong><div class="hint">{{ row.username }}</div></template>
+          </el-table-column>
+          <el-table-column label="手机号" min-width="125">
+            <template #default="{ row }">{{ maskPhone(row.phone) }}</template>
+          </el-table-column>
+          <el-table-column label="角色" min-width="125">
+            <template #default="{ row }">
+              <el-select :model-value="row.role" size="small" :disabled="row.username === accountUsername" @change="changePatientRole(row, $event)">
+                <el-option label="普通用户" value="user"/><el-option label="医生" value="doctor"/><el-option label="管理员" value="admin"/>
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column prop="record_count" label="报告数" width="85" />
+          <el-table-column label="最近报告" min-width="150">
+            <template #default="{ row }">{{ row.latest_record_time || '暂无' }}</template>
+          </el-table-column>
+          <el-table-column prop="created_at" label="注册时间" min-width="155" />
+          <el-table-column label="操作" width="150" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openUserRecords(row)">查看报告</el-button>
+              <el-button link type="danger" :disabled="row.username === accountUsername" @click="removeUser(row)">删除</el-button>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="没有匹配的账号" /></template>
+        </el-table>
+        <el-pagination v-if="userTotal > userPageSize" v-model:current-page="userPage" :page-size="userPageSize"
+                       :total="userTotal" layout="prev, pager, next, total" class="user-pagination" @current-change="loadManagedUsers" />
+      </section>
+      <div v-if="section !== 'audit' && section !== 'users'" class="staff-layout">
       <aside class="card staff-list">
         <div class="staff-section-title">{{ isAdmin ? '全部账号' : '患者列表' }}</div>
         <el-input v-model="keyword" clearable placeholder="搜索账号或姓名" @keyup.enter="loadPatients">
@@ -39,13 +118,6 @@
                   @click="choosePatient(person.username)" @keydown.enter="choosePatient(person.username)">
             <span class="patient-name">{{ person.nickname || person.username }}</span>
             <small>{{ person.username }} · {{ roleText(person.role) }}</small>
-            <el-select v-if="isAdmin && section === 'users'" :model-value="person.role" size="small"
-                       :disabled="person.username === accountUsername"
-                       class="role-change" @click.stop @change="changePatientRole(person, $event)">
-              <el-option label="普通用户" value="user"/>
-              <el-option label="医生" value="doctor"/>
-              <el-option label="管理员" value="admin"/>
-            </el-select>
           </div>
           <el-empty v-if="!patients.length" description="没有可查看的患者" :image-size="64" />
         </el-scrollbar>
@@ -56,6 +128,9 @@
           <div class="staff-section-title">{{ selectedUser ? `${selectedUser} · 体检档案` : '请选择左侧患者' }}</div>
           <el-table v-if="selectedUser" :data="records" size="small" stripe
                     highlight-current-row @row-click="selectRecord">
+            <el-table-column label="体检日期" min-width="120">
+              <template #default="{ row }">{{ row.parsed_data?._exam_date || '未填写' }}</template>
+            </el-table-column>
             <el-table-column prop="record_time" label="保存时间" min-width="155" />
             <el-table-column label="检查类型" min-width="130">
               <template #default="{ row }">{{ checkTypeName(row.parsed_data?._check_type) }}</template>
@@ -97,6 +172,16 @@
               <el-table-column prop="unit" label="单位" min-width="110" />
               <el-table-column prop="reference" label="参考范围" min-width="130" />
             </el-table>
+            <div v-if="!isAdmin && historyDiffRows.length" class="review-comparison">
+              <b>与上一次报告对比</b>
+              <el-table :data="historyDiffRows" size="small" stripe max-height="210">
+                <el-table-column prop="name" label="指标" min-width="130" />
+                <el-table-column prop="previous" label="上次" min-width="90" />
+                <el-table-column prop="latest" label="本次" min-width="90" />
+                <el-table-column prop="change" label="变化" min-width="100" />
+              </el-table>
+              <p class="hint">仅比较数值变化；检查日期、测量条件和单位请以原报告为准。</p>
+            </div>
             <div v-if="selectedRecord.raw_text" class="report-original">
               <b>原始报告文本</b>
               <el-scrollbar max-height="150px"><pre>{{ selectedRecord.raw_text }}</pre></el-scrollbar>
@@ -107,12 +192,22 @@
             <div class="staff-section-title">{{ isAdmin ? '已有医生诊断（只读）' : '医生诊断与复查意见' }}</div>
             <el-alert v-if="!isAdmin" title="此处保存的是人工填写的医生意见，不会更改原始体检指标。开发阶段账号资质未核验。"
                       type="info" :closable="false" show-icon />
+            <div v-if="activeReview" class="active-review">
+              <div class="flex-between"><b>解读申请 #{{ activeReview.id }}</b><el-tag size="small">{{ reviewStatusText[activeReview.status] }}</el-tag></div>
+              <p><b>患者问题：</b>{{ activeReview.question }}</p>
+              <p v-if="activeReview.symptoms"><b>症状或背景：</b>{{ activeReview.symptoms }}</p>
+              <p v-if="activeReview.status === 'in_progress' && activeReview.doctor_username !== accountUsername" class="hint">此申请已由 {{ activeReview.doctor_username }} 接单。</p>
+            </div>
             <el-form v-if="!isAdmin && section === 'dashboard'" label-position="top" class="diagnosis-form" @submit.prevent="saveDiagnosis">
-              <el-form-item label="诊断标题"><el-input v-model.trim="diagnosis.title" maxlength="120" /></el-form-item>
-              <el-form-item label="临床评估"><el-input v-model.trim="diagnosis.impression" type="textarea" :rows="3" maxlength="4000" /></el-form-item>
-              <el-form-item label="处理及健康建议"><el-input v-model.trim="diagnosis.advice" type="textarea" :rows="3" maxlength="4000" /></el-form-item>
-              <el-form-item label="复查建议"><el-input v-model.trim="diagnosis.follow_up" type="textarea" :rows="2" maxlength="2000" /></el-form-item>
-              <el-button type="primary" :loading="saving" @click="saveDiagnosis">提交诊断意见</el-button>
+              <el-form-item label="诊断标题"><el-input v-model.trim="diagnosis.title" maxlength="120" show-word-limit /></el-form-item>
+              <el-form-item label="临床评估"><el-input v-model.trim="diagnosis.impression" type="textarea" :rows="3" maxlength="4000" show-word-limit /></el-form-item>
+              <el-form-item label="处理及健康建议"><el-input v-model.trim="diagnosis.advice" type="textarea" :rows="3" maxlength="4000" show-word-limit /></el-form-item>
+              <el-form-item label="复查建议"><el-input v-model.trim="diagnosis.follow_up" type="textarea" :rows="2" maxlength="2000" show-word-limit /></el-form-item>
+              <template v-if="activeReview && activeReview.status === 'in_progress' && activeReview.doctor_username === accountUsername">
+                <el-form-item label="复查项目（选填）"><el-input v-model.trim="diagnosis.followup_exam" maxlength="200" show-word-limit placeholder="例如：复测空腹血糖与血压" /></el-form-item>
+                <el-form-item label="建议复查日期（选填）"><el-date-picker v-model="diagnosis.followup_date" type="date" value-format="YYYY-MM-DD" :disabled-date="isPastDate" placeholder="选择建议日期" style="width:100%" /></el-form-item>
+              </template>
+              <el-button type="primary" :loading="saving" :disabled="!!activeReview && (activeReview.status !== 'in_progress' || activeReview.doctor_username !== accountUsername)" @click="saveDiagnosis">{{ activeReview ? '回复申请并生成复查待办' : '提交医生意见' }}</el-button>
             </el-form>
             <el-divider />
             <div v-for="item in diagnoses" :key="item.id" class="diagnosis-item">
@@ -171,12 +266,13 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
 import { auth, api, staffApi } from '../api/index.js'
 
 const route = useRoute()
+const router = useRouter()
 const section = computed(() => route.meta.section || 'dashboard')
 const pageTitle = computed(() => route.meta.title || '工作台')
 const role = ref('user')
@@ -193,6 +289,20 @@ const diagnoses = ref([])
 const catalog = ref([])
 const checkTypes = ref({})
 const auditLogs = ref([])
+const reviewRequests = ref([])
+const reviewStatus = ref('pending')
+const reviewsLoading = ref(false)
+const activeReview = ref(null)
+const reviewRows = computed(() => reviewRequests.value.filter(row => row.status === reviewStatus.value))
+const reviewStatusText = { pending: '待接单', in_progress: '处理中', completed: '已回复' }
+const managedUsers = ref([])
+const userStats = ref({ total: 0, user: 0, doctor: 0, admin: 0 })
+const userTotal = ref(0)
+const userPage = ref(1)
+const userPageSize = 20
+const userQuery = ref('')
+const userRole = ref('')
+const usersLoading = ref(false)
 const trendMetric = ref('fast_glucose')
 const trendChartRef = ref(null)
 let trendChart = null
@@ -205,8 +315,18 @@ const editCustom = ref([])
 const editRaw = ref('')
 const editSex = ref('')
 const editAge = ref(null)
-const diagnosis = reactive({ title: '', impression: '', advice: '', follow_up: '' })
+const diagnosis = reactive({ title: '', impression: '', advice: '', follow_up: '', followup_exam: '', followup_date: '' })
+const isPastDate = (day) => day.getTime() < new Date().setHours(0, 0, 0, 0)
 const roleText = (r) => ({ user: '用户', doctor: '医生', admin: '管理员' })[r] || r
+const auditActionText = (action) => ({
+  'admin.create_record': '新增体检报告', 'admin.update_record': '修正体检报告',
+  'admin.delete_record': '删除体检报告', 'admin.delete_user': '删除用户',
+  'admin.change_role': '调整账号角色', 'admin.generate_report': '生成 AI 解读',
+  'admin.generate_local_report': '生成本地解读',
+  'doctor.add_diagnosis': '提交医生意见', 'doctor.claim_review': '医生接单',
+  'doctor.complete_review': '回复解读申请', 'demo.seed_review_workflow': '导入演示样例'
+})[action] || action
+const maskPhone = (phone) => phone ? `${phone.slice(0, 3)}****${phone.slice(-4)}` : '未绑定'
 const metricOptions = computed(() => [
   { key: 'height', name: '身高（cm）' }, { key: 'weight', name: '体重（kg）' },
   ...catalog.value.map(x => ({ key: x.key, name: `${x.name}（${x.unit || '无单位'}）` }))
@@ -275,6 +395,43 @@ const metricRows = computed(() => {
     .map(([k,v]) => ({ name: metricName(k), value: v, unit: catalog.value.find(x => x.key === k)?.unit || '', reference: '按本地规则库判读' }))
   return [...rows, ...(data._custom_metrics || []).map(x => ({ name: x.name, value: x.value, unit: x.unit, reference: x.reference || '未判读' }))]
 })
+const historyDiffRows = computed(() => {
+  if (!selectedRecord.value) return []
+  const current = selectedRecord.value.parsed_data || {}
+  const previous = records.value.find(row => row.id !== selectedRecord.value.id && row.record_time < selectedRecord.value.record_time)
+  if (!previous) return []
+  return Object.entries(current)
+    .filter(([key, value]) => !key.startsWith('_') && typeof value === 'number' && typeof previous.parsed_data?.[key] === 'number')
+    .map(([key, value]) => ({ name: metricName(key), previous: previous.parsed_data[key], latest: value,
+      change: `${value - previous.parsed_data[key] > 0 ? '+' : ''}${Math.round((value - previous.parsed_data[key]) * 100) / 100}` }))
+})
+
+async function loadReviewQueue() {
+  if (isAdmin.value || !authorized.value) return
+  reviewsLoading.value = true
+  try {
+    const result = await staffApi.reviewRequests()
+    reviewRequests.value = result.requests || []
+    if (activeReview.value) activeReview.value = reviewRequests.value.find(row => row.id === activeReview.value.id) || null
+  } catch { /* 全局拦截器提示错误 */ }
+  finally { reviewsLoading.value = false }
+}
+async function openReview(row) {
+  await choosePatient(row.username)
+  await selectRecord({ id: row.record_id })
+  activeReview.value = reviewRequests.value.find(item => item.id === row.id) || row
+}
+async function claimReview(row) {
+  try {
+    await staffApi.claimReview(row.id)
+    reviewStatus.value = 'in_progress'
+    await loadReviewQueue()
+    await loadPatients()
+    const claimed = reviewRequests.value.find(item => item.id === row.id)
+    if (claimed) await openReview(claimed)
+    ElMessage.success('已接单，请核对报告后回复')
+  } catch { /* 全局拦截器提示错误 */ }
+}
 
 async function loadAudit() {
   if (!isAdmin.value) return
@@ -290,20 +447,63 @@ async function loadPatients() {
     patients.value = result.patients || []
   } catch { /* 接口拦截器已提示错误 */ }
 }
+async function loadManagedUsers() {
+  if (!isAdmin.value) return
+  usersLoading.value = true
+  try {
+    const result = await staffApi.adminUsers({ q: userQuery.value.trim(), role: userRole.value,
+      page: userPage.value, page_size: userPageSize })
+    managedUsers.value = result.users || []
+    userTotal.value = result.total || 0
+    userStats.value = result.stats || { total: 0, user: 0, doctor: 0, admin: 0 }
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally { usersLoading.value = false }
+}
+function searchManagedUsers() {
+  userPage.value = 1
+  loadManagedUsers()
+}
 async function changePatientRole(person, newRole) {
   if (!isAdmin.value || newRole === person.role) return
   try {
     await ElMessageBox.confirm(`确认把 ${person.username} 设为${roleText(newRole)}吗？`, '变更账号权限', { type: 'warning' })
     await staffApi.adminChangeRole(person.username, newRole)
-    await loadPatients()
+    await Promise.all([loadPatients(), loadManagedUsers()])
     ElMessage.success('账号角色已修改')
   } catch (error) {
     // 取消操作不修改数据库；其他错误由 HTTP 拦截器提示。
   }
 }
+async function openUserRecords(person) {
+  await router.push({ path: '/admin/dashboard', query: { user: person.username } })
+  await choosePatient(person.username)
+}
+async function removeUser(person) {
+  if (person.username === accountUsername.value) return
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `删除 ${person.username} 将同时删除其 ${person.record_count} 份体检报告及关联医生意见。请输入账号名确认：`,
+      '删除用户', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning',
+        inputValidator: (value) => value === person.username,
+        inputErrorMessage: '请输入完整账号名' })
+    if (value !== person.username) return
+  } catch { return }
+  try {
+    const result = await staffApi.adminDeleteUser(person.username)
+    if (selectedUser.value === person.username) {
+      selectedUser.value = ''
+      selectedRecord.value = null
+      records.value = []
+    }
+    if (userPage.value > 1 && managedUsers.value.length === 1) userPage.value--
+    await Promise.all([loadManagedUsers(), loadPatients()])
+    ElMessage.success(`已删除账号及 ${result.deleted_records} 份体检报告`)
+  } catch { /* 接口拦截器已提示错误 */ }
+}
 async function choosePatient(username) {
   selectedUser.value = username
   selectedRecord.value = null
+  activeReview.value = null
   diagnoses.value = []
   records.value = []
   try {
@@ -316,6 +516,7 @@ async function selectRecord(record) {
     const result = await staffApi.record(record.id)
     if (selectedUser.value !== result.username) return
     selectedRecord.value = result
+    activeReview.value = null
     await loadDiagnoses()
   } catch { /* 接口拦截器已提示错误 */ }
 }
@@ -327,16 +528,43 @@ async function loadDiagnoses() {
 }
 async function saveDiagnosis() {
   if (saving.value) return
-  if (!selectedRecord.value || !diagnosis.title || !diagnosis.impression || !diagnosis.advice) {
-    ElMessage.warning('请填写标题、临床评估和处理建议')
+  if (!selectedRecord.value) return
+  const required = [
+    ['诊断标题', diagnosis.title, 120],
+    ['临床评估', diagnosis.impression, 4000],
+    ['处理及健康建议', diagnosis.advice, 4000]
+  ]
+  for (const [name, value, max] of required) {
+    const length = value.trim().length
+    if (length < 2) { ElMessage.warning(`${name}至少填写 2 个字`); return }
+    if (length > max) { ElMessage.warning(`${name}最多填写 ${max} 个字`); return }
+  }
+  if (diagnosis.follow_up.trim().length > 2000) {
+    ElMessage.warning('复查建议最多填写 2000 个字')
+    return
+  }
+  if (activeReview.value && (activeReview.value.status !== 'in_progress' || activeReview.value.doctor_username !== accountUsername.value)) {
+    ElMessage.warning('请先接单，或选择自己负责的申请')
+    return
+  }
+  if (activeReview.value && diagnosis.followup_date && !diagnosis.followup_exam.trim()) {
+    ElMessage.warning('设置复查日期时请填写复查项目')
     return
   }
   saving.value = true
   try {
-    await staffApi.diagnose(selectedRecord.value.id, { ...diagnosis })
-    Object.assign(diagnosis, { title: '', impression: '', advice: '', follow_up: '' })
+    if (activeReview.value) {
+      await staffApi.completeReview(activeReview.value.id, { ...diagnosis, followup_date: diagnosis.followup_date || null })
+      activeReview.value = null
+      await loadReviewQueue()
+    } else {
+      await staffApi.diagnose(selectedRecord.value.id, {
+        title: diagnosis.title, impression: diagnosis.impression, advice: diagnosis.advice, follow_up: diagnosis.follow_up
+      })
+    }
+    Object.assign(diagnosis, { title: '', impression: '', advice: '', follow_up: '', followup_exam: '', followup_date: '' })
     await loadDiagnoses()
-    ElMessage.success('诊断意见已保存（原始体检数据未改变）')
+    ElMessage.success('医生意见已保存，用户端可查看处理结果')
   } catch { /* 接口拦截器已提示错误 */ }
   finally { saving.value = false }
 }
@@ -431,6 +659,11 @@ onMounted(async () => {
     catalog.value = metrics.metrics || []
     checkTypes.value = Object.fromEntries((types.types || []).map(x => [x.key, x.name]))
     await loadPatients()
+    if (!isAdmin.value) await loadReviewQueue()
+    if (isAdmin.value && section.value === 'users') await loadManagedUsers()
+    if (isAdmin.value && section.value === 'dashboard' && typeof route.query.user === 'string') {
+      await choosePatient(route.query.user)
+    }
     if (isAdmin.value && section.value === 'audit') await loadAudit()
   } catch (error) {
     ElMessage.error(error?.message || '工作台加载失败')
@@ -443,8 +676,11 @@ onBeforeUnmount(() => {
 })
 watch(section, async (value) => {
   selectedRecord.value = null
+  activeReview.value = null
   if (value !== 'trends' && trendChart) { trendChart.dispose(); trendChart = null }
   if (isAdmin.value && value === 'audit') await loadAudit()
+  if (isAdmin.value && value === 'users') await loadManagedUsers()
+  if (!isAdmin.value && value === 'dashboard') await loadReviewQueue()
 })
 
 watch([trendMetric, trendRows, () => section.value, selectedUser], async () => {
@@ -455,6 +691,25 @@ watch([trendMetric, trendRows, () => section.value, selectedUser], async () => {
 
 <style scoped>
 .staff-dashboard { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:16px; }
+.review-queue { margin-bottom:16px; }
+.review-queue-tools { display:flex;align-items:center;gap:14px;margin:0 0 12px;flex-wrap:wrap; }
+.active-review { border:1px solid #a5f3fc;background:#ecfeff;border-radius:10px;padding:14px;margin:14px 0;line-height:1.7; }
+.active-review p { margin:6px 0 0; }
+.review-comparison { margin-top:18px; }
+.review-comparison > b { display:block;margin-bottom:8px; }
+.review-comparison .hint { margin:8px 0 0; }
+.user-management { margin:0; }
+.user-management-head .staff-section-title { margin-bottom:4px; }
+.user-management-head .hint { margin:0 0 16px; }
+.user-stats { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0 18px; }
+.user-stats > div { display:flex;flex-direction:column;gap:6px;padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc; }
+.user-stats span { font-size:12px;color:#64748b; }
+.user-stats strong { font-size:22px;color:#0e7490; }
+.user-filters { display:flex;gap:10px;margin-bottom:14px; }
+.user-filters .el-input { max-width:320px; }
+.user-filters .el-select { width:150px; }
+.user-pagination { justify-content:flex-end;margin-top:16px; }
+@media(max-width:700px){.user-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.user-filters{flex-wrap:wrap;}}
 .staff-summary {display:flex;flex-direction:column;gap:6px;}
 .staff-summary strong {font-size:25px;color:var(--brand,#0e7490);}
 .staff-summary small {color:var(--sub,#64748b);}

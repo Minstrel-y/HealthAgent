@@ -7,10 +7,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Literal
+from datetime import date
+from pydantic import Field
 
 import db
 import rules
 import report_service
+from consent import require_ai_consent, require_health_consent
 from rbac import Actor, current_actor, require_roles
 from schemas import DiagnosisIn, RecordIn, RecordUpdateIn
 from routers.records_router import attach_metadata, clean_custom_metrics, clean_metrics
@@ -26,7 +29,7 @@ def _allowed_staff_record(record_id: int, actor: Actor) -> dict:
         raise HTTPException(404, "体检记录不存在")
     if actor.role == "doctor":
         row = db.get_user_row(record["username"])
-        if not row or row["role"] != "user":
+        if not row or row["role"] != "user" or not db.doctor_can_access_patient(actor.username, record["username"]):
             raise HTTPException(404, "体检记录不存在")
     return record
 
@@ -34,13 +37,16 @@ def _allowed_staff_record(record_id: int, actor: Actor) -> dict:
 @staff.get("/patients")
 def list_patients(q: str = Query(default="", max_length=80),
                   actor: Actor = Depends(require_roles("doctor", "admin"))):
-    return {"patients": db.list_staff_patients(role=actor.role, q=q)}
+    patients = (db.list_staff_patients(role="admin", q=q) if actor.role == "admin"
+                else db.list_doctor_patients(actor.username, q=q))
+    return {"patients": patients}
 
 
 @staff.get("/patients/{username}/records")
 def list_patient_records(username: str, actor: Actor = Depends(require_roles("doctor", "admin"))):
     target = db.get_user_row(username)
-    if not target or (actor.role == "doctor" and target["role"] != "user"):
+    if not target or (actor.role == "doctor" and
+                      (target["role"] != "user" or not db.doctor_can_access_patient(actor.username, username))):
         raise HTTPException(404, "患者不存在")
     return {"username": username, "records": db.get_records(username)}
 
@@ -78,12 +84,97 @@ def my_diagnoses(actor: Actor = Depends(current_actor)):
 
 @admin.get("/users")
 def admin_users(q: str = Query(default="", max_length=80),
+                role: Literal["", "user", "doctor", "admin"] = "",
+                page: int = Query(default=1, ge=1),
+                page_size: int = Query(default=20, ge=1, le=100),
                 actor: Actor = Depends(require_roles("admin"))):
-    return {"users": db.list_staff_patients(role="admin", q=q)}
+    return db.list_managed_users(q=q, role=role, limit=page_size, offset=(page - 1) * page_size)
+
+
+@admin.delete("/users/{username}")
+def admin_remove_user(username: str, actor: Actor = Depends(require_roles("admin"))):
+    try:
+        result = db.admin_delete_user(actor.username, username)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not result:
+        raise HTTPException(404, "用户不存在")
+    return result
 
 
 class ChangeRole(BaseModel):
     role: Literal["user", "doctor", "admin"]
+
+
+class ReviewRequestIn(BaseModel):
+    record_id: int
+    symptoms: str = Field(default="", max_length=1000)
+    question: str = Field(min_length=2, max_length=1000)
+
+
+class ReviewCompleteIn(DiagnosisIn):
+    followup_exam: str = Field(default="", max_length=200)
+    followup_date: date | None = None
+
+
+class FollowupDoneIn(BaseModel):
+    done: bool
+
+
+@patient.post("/review-requests", status_code=201)
+def request_review(body: ReviewRequestIn, actor: Actor = Depends(require_roles("user"))):
+    require_health_consent(actor.username)
+    if len(body.question.strip()) < 2:
+        raise HTTPException(400, "咨询问题至少填写2个字")
+    try:
+        request_id = db.create_review_request(actor.username, body.record_id,
+                                              body.symptoms.strip(), body.question.strip())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"id": request_id, "status": "pending"}
+
+
+@patient.get("/review-requests/mine")
+def my_review_requests(actor: Actor = Depends(require_roles("user"))):
+    return {"requests": db.list_review_requests(username=actor.username)}
+
+
+@patient.put("/review-requests/{request_id}/followup")
+def update_followup(request_id: int, body: FollowupDoneIn,
+                    actor: Actor = Depends(require_roles("user"))):
+    if not db.set_review_followup_done(request_id, actor.username, body.done):
+        raise HTTPException(404, "复查待办不存在")
+    return {"ok": True, "done": body.done}
+
+
+@staff.get("/review-requests")
+def staff_review_requests(status: Literal["", "pending", "in_progress", "completed"] = "",
+                          actor: Actor = Depends(require_roles("doctor"))):
+    requests = db.list_review_requests(status=status, doctor_username=actor.username)
+    return {"requests": requests}
+
+
+@staff.post("/review-requests/{request_id}/claim")
+def staff_claim_review(request_id: int, actor: Actor = Depends(require_roles("doctor"))):
+    if not db.claim_review_request(request_id, actor.username):
+        raise HTTPException(409, "申请已被接单或已处理，请刷新列表")
+    return {"ok": True, "status": "in_progress"}
+
+
+@staff.post("/review-requests/{request_id}/complete")
+def staff_complete_review(request_id: int, body: ReviewCompleteIn,
+                          actor: Actor = Depends(require_roles("doctor"))):
+    if any(len(getattr(body, key).strip()) < 2 for key in ("title", "impression", "advice")):
+        raise HTTPException(400, "诊断标题、临床评估和建议均至少填写2个字")
+    if body.followup_date and body.followup_date < date.today():
+        raise HTTPException(400, "复查日期不能早于今天")
+    if body.followup_date and not body.followup_exam.strip():
+        raise HTTPException(400, "设置复查日期时请填写复查项目")
+    try:
+        diagnosis_id = db.complete_review_request(request_id, actor.username, body.model_dump(mode="json"))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, "diagnosis_id": diagnosis_id, "status": "completed"}
 
 
 @admin.put("/users/{username}/role")
@@ -97,6 +188,7 @@ def admin_change_role(username: str, body: ChangeRole,
 @admin.post("/patients/{username}/records", status_code=201)
 def admin_add_record(username: str, body: RecordIn,
                      actor: Actor = Depends(require_roles("admin"))):
+    require_health_consent(username)
     metrics = clean_metrics((body.metrics or {}).model_dump())
     custom = clean_custom_metrics(body.custom_metrics)
     if not metrics and not custom and not body.extra_text.strip():
@@ -114,6 +206,7 @@ def admin_add_record(username: str, body: RecordIn,
 def admin_edit_record(record_id: int, body: RecordUpdateIn,
                       actor: Actor = Depends(require_roles("admin"))):
     old = _allowed_staff_record(record_id, actor)
+    require_health_consent(old["username"])
     metrics = clean_metrics(body.metrics)
     data = attach_metadata(
         metrics,
@@ -141,6 +234,7 @@ def admin_regen_report(record_id: int, actor: Actor = Depends(require_roles("adm
     """手动触发再生成，避免管理员每次保存都阻塞等待模型。"""
     from parser import build_history_text
     record = _allowed_staff_record(record_id, actor)
+    require_ai_consent(record["username"])
     report, error = report_service.generate_report(
         record["parsed_data"], build_history_text(db.get_records(record["username"])))
     db.update_report(record_id, report)

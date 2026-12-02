@@ -13,6 +13,7 @@
         <el-button size="small" text :disabled="!messages.length || busy" @click="clearAll">清空</el-button>
       </div>
     </div>
+    <div v-if="!aiEnabled" class="chat-consent">AI 问答需先在 <router-link to="/settings">个人设置</router-link> 中单独同意外部 AI 处理。</div>
 
     <!-- 消息滚动区 -->
     <div ref="boxRef" class="chat-body">
@@ -22,7 +23,7 @@
         <b style="color:var(--ink);font-size:15px;">有什么健康问题想问？</b>
         <div class="muted" style="margin-top:6px;">可以直接输入，也可以点下面的快捷问题</div>
         <div class="quick-wrap">
-          <button v-for="q in quick" :key="q" class="quick" :disabled="busy" @click="send(q)">{{ q }}</button>
+          <button v-for="q in quick" :key="q" class="quick" :disabled="busy || !aiEnabled" @click="send(q)">{{ q }}</button>
         </div>
       </div>
 
@@ -55,6 +56,7 @@
     <div class="chat-foot">
       <el-input
         v-model="input"
+        :disabled="!aiEnabled"
         type="textarea"
         :rows="2"
         :autosize="{ minRows: 2, maxRows: 5 }"
@@ -68,7 +70,7 @@
         <span class="faint">Enter 发送 · Shift + Enter 换行</span>
         <div style="display:flex;gap:8px;align-items:center;">
           <el-button size="small" text :disabled="busy || !input.trim()" @click="input = ''">清空输入</el-button>
-          <el-button size="small" type="primary" :loading="busy" :disabled="!input.trim()" @click="send()">
+          <el-button size="small" type="primary" :loading="busy" :disabled="!input.trim() || !aiEnabled" @click="send()">
             发送
           </el-button>
         </div>
@@ -79,11 +81,12 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { api } from '@/api'
+import { api, auth } from '@/api'
 import { useChatSession } from '@/composables/useChatSession'
 
 const props = defineProps({
@@ -101,13 +104,21 @@ const { messages, persist } = useChatSession()
 
 const input = ref('')
 const busy = ref(false)
+const aiEnabled = ref(false)
 const boxRef = ref(null)
+const route = useRoute()
 let timer = null
+
+const refreshConsent = () => auth.profile().then(profile => {
+  aiEnabled.value = !!profile.ai_consent_at
+}).catch(() => { aiEnabled.value = false })
 
 // 恢复历史后直接滚到最新一条
 onMounted(() => {
   if (messages.value.length) scrollBottom()
+  refreshConsent()
 })
+watch(() => route.fullPath, refreshConsent)
 
 // Markdown 渲染：把模型返回的 Markdown 转成 HTML，再经 DOMPurify 消毒防止 XSS
 const renderMarkdown = (s) => DOMPurify.sanitize(marked.parse(s || '', { gfm: true, breaks: true }))
@@ -151,6 +162,7 @@ const finishTyping = () => {
 
 const send = async (q) => {
   if (busy.value) return
+  if (!aiEnabled.value) { ElMessage.warning('请先在个人设置中同意外部 AI 处理'); return }
   const text = (typeof q === 'string' ? q : input.value).trim()
   if (!text) return
 
@@ -202,6 +214,8 @@ defineExpose({ send })
 </script>
 
 <style scoped>
+.chat-consent { padding:8px 14px;background:#fffbeb;color:#92400e;font-size:12px;line-height:1.5; }
+.chat-consent a { color:#0e7490;text-decoration:underline; }
 .chatbox {
   display: flex;
   flex-direction: column;

@@ -84,12 +84,31 @@
     </div>
 
     <div class="card" style="margin-top:16px;">
+      <div class="card-title">健康信息处理选择</div>
+      <p class="muted">以下两项分别选择，均不会自动勾选。撤回后停止对应的新处理；已保存的历史记录仍可在历史档案中管理。</p>
+      <p v-if="operatorName || privacyPolicyUrl" class="muted">运营主体：{{ operatorName || '待配置' }}。<a v-if="privacyPolicyUrl" :href="privacyPolicyUrl" target="_blank" rel="noopener noreferrer">查看隐私政策</a></p>
+      <el-checkbox v-model="healthConsent" @change="onHealthConsentChange">同意保存和分析我提交的体检报告、症状与历史指标，并向我申请解读的工作人员展示必要数据</el-checkbox>
+      <div style="margin-top:10px;"><el-checkbox v-model="aiConsent" :disabled="!healthConsent">单独同意将报告内容、指标及提问发送给 {{ aiProviderName }} 进行识别、解读和问答</el-checkbox></div>
+      <p class="muted" style="font-size:12px;line-height:1.6;">不选择外部 AI 时，可使用手动录入、文字型 PDF 本地解析和本地规则；扫描图片识别与 AI 问答不可用。</p>
+      <el-button type="primary" :loading="savingConsents" @click="saveConsents">保存选择</el-button>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
       <div class="card-title">账号</div>
       <div class="form-row">
         <label>用户名</label>
         <span style="color:var(--ink);font-weight:600;">{{ form.username }}</span>
         <el-tag size="small" type="info" style="margin-left:8px;">注册于 {{ form.created_at }}</el-tag>
       </div>
+      <el-divider />
+      <div class="card-title">修改密码</div>
+      <el-form label-position="top" style="max-width:360px" @submit.prevent="changePassword">
+        <el-form-item label="当前密码"><el-input v-model="passwordForm.current" type="password" show-password autocomplete="current-password" /></el-form-item>
+        <el-form-item label="新密码（至少 10 位）"><el-input v-model="passwordForm.next" type="password" show-password autocomplete="new-password" /></el-form-item>
+        <el-form-item label="确认新密码"><el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password" /></el-form-item>
+        <el-button :loading="changingPassword" @click="changePassword">修改并重新登录</el-button>
+      </el-form>
+      <el-divider />
       <el-button size="small" @click="logout">退出登录</el-button>
     </div>
   </div>
@@ -99,16 +118,26 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { auth } from '@/api'
+import { clearChatSession } from '@/composables/useChatSession'
 import { ElMessage } from 'element-plus'
 
 const router = useRouter()
 const loading = ref(true)
 const saving = ref(false)
 const uploading = ref(false)
+const savingConsents = ref(false)
+const changingPassword = ref(false)
+const passwordForm = ref({ current: '', next: '', confirm: '' })
+const healthConsent = ref(false)
+const aiConsent = ref(false)
+const aiProviderName = ref('当前配置的外部 AI 服务商')
+const operatorName = ref('')
+const privacyPolicyUrl = ref('')
+const onHealthConsentChange = () => { if (!healthConsent.value) aiConsent.value = false }
 const fileRef = ref(null)
 const form = ref({ username: '', nickname: '', avatar: '', sex: 'unknown', birthday: '', font_scale: 1, created_at: '' })
 const fontScale = ref(100)
-const presets = ['🧑‍⚕️', '🩺', '💪', '🧘', '🏃', '🫀', '😀', '🐱']
+const presets = ['健', '安', '宁', '和', '康', '悦', '明', '知']
 
 // 字号即时生效：写入根环境变量，预览与全站同步变化
 const applyScale = (v) => {
@@ -122,6 +151,8 @@ const load = async () => {
   try {
     const p = await auth.profile()
     form.value = p
+    healthConsent.value = !!p.health_consent_at
+    aiConsent.value = !!p.ai_consent_at
     fontScale.value = Math.round((p.font_scale || 1) * 100)
     applyScale(fontScale.value)
   } catch {
@@ -129,6 +160,38 @@ const load = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const saveConsents = async () => {
+  if (savingConsents.value) return
+  savingConsents.value = true
+  try {
+    const result = await auth.updateConsents(healthConsent.value, aiConsent.value)
+    healthConsent.value = !!result.health_consent_at
+    aiConsent.value = !!result.ai_consent_at
+    ElMessage.success('健康信息处理选择已保存')
+  } catch { /* 全局接口提示错误 */ }
+  finally { savingConsents.value = false }
+}
+
+const changePassword = async () => {
+  if (changingPassword.value) return
+  if (!passwordForm.value.current || passwordForm.value.next.length < 10) {
+    ElMessage.warning('请输入当前密码，新密码至少 10 位')
+    return
+  }
+  if (passwordForm.value.next !== passwordForm.value.confirm) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  changingPassword.value = true
+  try {
+    await auth.changePassword(passwordForm.value.current, passwordForm.value.next)
+    passwordForm.value = { current: '', next: '', confirm: '' }
+    ElMessage.success('密码已修改，请重新登录')
+    logout()
+  } catch { /* 全局接口提示错误 */ }
+  finally { changingPassword.value = false }
 }
 
 const save = async () => {
@@ -187,6 +250,7 @@ const resetScale = () => {
 }
 
 const logout = () => {
+  clearChatSession()
   localStorage.removeItem('ha_token')
   localStorage.removeItem('ha_user')
   localStorage.removeItem('ha_role')
@@ -196,7 +260,15 @@ const logout = () => {
   router.replace('/login')
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  try {
+    const methods = await auth.methods()
+    aiProviderName.value = methods.ai_provider === 'deepseek' ? 'DeepSeek' : methods.ai_provider === 'dashscope' ? '阿里云百炼' : '当前配置的外部 AI 服务商'
+    operatorName.value = methods.operator_name || ''
+    privacyPolicyUrl.value = methods.privacy_policy_url || ''
+  } catch { /* 使用默认文案 */ }
+})
 onBeforeUnmount(() => {
   // 离开页面时恢复账号里的字号，避免预览未保存的值残留
   applyScale(Math.round((form.value.font_scale || 1) * 100))

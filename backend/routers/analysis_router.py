@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 import db
 import llm
+from consent import require_ai_consent
 from auth import current_user
 from parser import build_history_text
 from schemas import QuestionIn
@@ -12,6 +13,7 @@ router = APIRouter(prefix="/api", tags=["analysis"])
 
 @router.post("/trend/analysis")
 def trend_analysis(username: str = Depends(current_user)):
+    require_ai_consent(username)
     records = db.get_records(username)
     if len(records) < 1:
         raise HTTPException(400, "暂无体检记录")
@@ -24,6 +26,7 @@ def trend_analysis(username: str = Depends(current_user)):
 
 @router.post("/chat")
 def chat(body: QuestionIn, username: str = Depends(current_user)):
+    require_ai_consent(username)
     records = db.get_records(username)
     latest = records[-1] if records else None
     context = ""

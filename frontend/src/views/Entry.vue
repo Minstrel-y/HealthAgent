@@ -4,6 +4,12 @@
     <p class="muted">上传报告 / 粘贴原文 / 手动填写，三者任选其一即可 —— 上传或粘贴后直接点「生成健康报告」，不用再填表。</p>
 
     <div class="card">
+      <el-alert v-if="!healthConsent" type="warning" :closable="false" show-icon style="margin-bottom:16px"
+                title="录入体检前，请先在个人设置中选择健康信息处理方式。">
+        <template #default><el-button link type="primary" @click="$router.push('/settings')">前往个人设置</el-button></template>
+      </el-alert>
+      <el-alert v-else-if="!aiConsent" type="info" :closable="false" style="margin-bottom:16px"
+                title="当前只使用本地规则；扫描图片识别和 AI 解读需在个人设置中单独同意外部 AI 处理。" />
       <div class="grid-2">
         <el-card shadow="never">
           <template #header><b>上传体检报告</b></template>
@@ -12,6 +18,7 @@
             <el-option v-for="t in checkTypes" :key="t.key" :label="t.name" :value="t.key" />
           </el-select>
           <el-upload
+            :disabled="!healthConsent"
             :show-file-list="false"
             :auto-upload="false"
             accept=".png,.jpg,.jpeg,.pdf"
@@ -38,6 +45,10 @@
       <el-divider content-position="left">指标核对 / 手动填写</el-divider>
       <el-form label-width="125px">
         <el-alert type="info" :closable="false" style="margin-bottom:16px" title="切换检查类型只筛选输入框，不会清空已填写的项目；没有检测的项目无需填写。" />
+        <el-form-item label="实际体检日期">
+          <el-date-picker v-model="examDate" type="date" value-format="YYYY-MM-DD" placeholder="请选择报告上的检查日期" :disabled-date="isFutureDate" style="width:260px;max-width:100%" />
+          <span class="muted" style="margin-left:10px;font-size:12px;">用于多次报告趋势分析；留空时使用录入日期。</span>
+        </el-form-item>
         <el-row :gutter="12">
           <el-col :xs="24" :sm="12" :md="6">
             <el-form-item label="性别"><el-select v-model="form.sex" clearable placeholder="未填写"><el-option label="男" value="male"/><el-option label="女" value="female"/></el-select></el-form-item>
@@ -93,18 +104,22 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '@/api'
+import { api, auth } from '@/api'
 import { ElMessage } from 'element-plus'
 
 const router = useRouter()
 const rawText = ref('')
 const extraText = ref('')
 const saving = ref(false)
+const healthConsent = ref(false)
+const aiConsent = ref(false)
 const recognizing = ref(false)
 const fileName = ref('')
 const previewUrl = ref('')
 const checkType = ref('general')
 const labSystem = ref('')
+const examDate = ref('')
+const isFutureDate = (day) => day.getTime() > Date.now()
 const customMetrics = ref([])
 const form = reactive({ sex: null, age: null, height: null, weight: null })
 const fields = ref([])
@@ -237,6 +252,7 @@ const getCustom = () => {
 }
 const submit = async () => {
   if (saving.value) return
+  if (!healthConsent.value) { ElMessage.warning('请先在个人设置中同意体检数据处理'); return }
   let custom = getCustom()
   if (custom === null) {
     ElMessage.warning('请补全自定义指标，并检查是否有重复名称'); return
@@ -260,12 +276,20 @@ const submit = async () => {
       return
     }
     const result = await api.createRecord({ raw_text: rawText.value.trim(), extra_text: extraText.value,
-      metrics, check_type: checkType.value, lab_system: labSystem.value || null, custom_metrics: custom })
+      metrics, check_type: checkType.value, lab_system: labSystem.value || null, custom_metrics: custom,
+      exam_date: examDate.value || null })
     if (result.report_error) ElMessage.warning(`指标已保存；${result.report_error}`)
     else ElMessage.success('报告生成完成')
     router.replace('/overview')
   } catch { /* 全局 API 拦截器会报告接口错误 */ }
   finally { saving.value = false }
 }
-onMounted(loadCatalog)
+onMounted(async () => {
+  await loadCatalog()
+  try {
+    const profile = await auth.profile()
+    healthConsent.value = !!profile.health_consent_at
+    aiConsent.value = !!profile.ai_consent_at
+  } catch { /* 全局接口提示错误 */ }
+})
 </script>

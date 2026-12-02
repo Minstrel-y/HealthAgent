@@ -9,7 +9,7 @@
           <RoleLoginPanel />
         </el-tab-pane>
 
-        <el-tab-pane label="手机号登录" name="phone">
+        <el-tab-pane v-if="phoneEnabled" label="手机号登录" name="phone">
           <el-form class="phone-form" label-position="top" @submit.prevent="submitPhone">
             <el-form-item label="手机号">
               <el-input v-model.trim="phone" maxlength="11" inputmode="numeric"
@@ -40,7 +40,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resetRoleCache } from '@/router'
 import { auth } from '@/api'
@@ -49,6 +49,7 @@ import RoleLoginPanel from '@/components/RoleLoginPanel.vue'
 
 const router = useRouter()
 const tab = ref('account')
+const phoneEnabled = ref(false)
 const phone = ref('')
 const code = ref('')
 const sending = ref(false)
@@ -105,6 +106,10 @@ const submitPhone = async () => {
 }
 
 onBeforeUnmount(() => { if (countdown) clearInterval(countdown) })
+onMounted(async () => {
+  try { phoneEnabled.value = !!(await auth.methods()).phone }
+  catch { /* 账号密码登录仍可使用 */ }
+})
 </script>
 
 <style scoped>

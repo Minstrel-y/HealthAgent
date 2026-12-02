@@ -20,7 +20,8 @@ def make_pdf(text=None):
 
 def parse_pdf(data):
     upload = UploadFile(file=io.BytesIO(data), filename="report.pdf")
-    return asyncio.run(records_router.parse_file(upload, "patient"))
+    with patch.object(records_router, "require_health_consent"), patch.object(records_router, "require_ai_consent"):
+        return asyncio.run(records_router.parse_file(upload, "patient"))
 
 
 class PdfParseTests(unittest.TestCase):

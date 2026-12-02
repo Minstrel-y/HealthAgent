@@ -29,7 +29,7 @@
               <div class="fx-big">
                 {{ data.score == null ? '—' : data.score }}<span class="fx-unit" v-if="data.score != null">/ 100</span>
               </div>
-              <div class="fx-sub">{{ data.score_label }} · {{ data.score == null ? '仅展示未判读项目' : '已收录指标参与评分' }}</div>
+              <div class="fx-sub">{{ data.score_label }} · {{ data.score == null ? '缺少可判读项目' : '参考性筛查分，不是疾病诊断' }}</div>
               <div class="fx-rows">
                 <div class="fx-row"><span>体检时间</span><b>{{ data.record_time }}</b></div>
                 <div class="fx-row"><span>风险等级</span>
@@ -101,8 +101,9 @@
               </div>
               <p class="fx-text">{{ selectedSystem ? systemRiskMessage : (data.report && data.report.summary ? data.report.summary : '本条记录还没有解读，可补生成；模型暂不可用时仍能查看本地规则。') }}</p>
               <span v-if="!selectedSystem && data.report?.source === 'local_rules'" class="muted">本地规则解读 · AI 服务暂不可用</span>
-              <el-button v-if="!data.report || data.report.source === 'local_rules'" size="small" type="primary" style="margin-top:10px;"
+              <el-button v-if="aiConsent && (!data.report || data.report.source === 'local_rules')" size="small" type="primary" style="margin-top:10px;"
                          :loading="genLoading" @click="genReport">{{ data.report ? '重试 AI 解读' : '生成 AI 解读' }}</el-button>
+              <p v-if="!aiConsent" class="muted">AI 解读需先在 <router-link to="/settings">个人设置</router-link> 中单独同意外部 AI 处理。</p>
             </div>
           </div>
 
@@ -268,7 +269,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '@/api'
+import { api, auth } from '@/api'
 import { ElMessage } from 'element-plus'
 import BodyMap2D from '@/components/BodyMap2D.vue'
 import ChatBox from '@/components/ChatBox.vue'
@@ -276,11 +277,12 @@ import InsightPanel from '@/components/InsightPanel.vue'
 import { buildSystemViews, systemForItem } from '@/utils/bodySystems'
 
 const loading = ref(true)
+const aiConsent = ref(false)
 const data = ref({ empty: true })
 const genLoading = ref(false)
 
-const RISK_TEXT = { low: '低风险', medium: '中风险', high: '高风险' }
-const riskText = computed(() => !data.value.scorable_count ? '缺少可判读指标' : (data.value.report ? (RISK_TEXT[data.value.report?.risk_level] || '需结合报告') : '尚未评估'))
+const RISK_TEXT = { low: '本次指标未见明显偏离', medium: '有项目建议复核', high: '有项目偏离较明显' }
+const riskText = computed(() => !data.value.scorable_count ? '缺少可判读指标' : (data.value.report ? (data.value.report?.risk_label || RISK_TEXT[data.value.report?.risk_level] || '需结合报告') : '尚未评估'))
 
 // KPI 卡顶部状态色条
 const riskTone = computed(() => {
@@ -560,12 +562,13 @@ const load = async () => {
     if (!next.empty) {
       // 次要数据源失败不影响健康总览渲染。
       const results = await Promise.allSettled([
-        api.insights(next.record_id), api.metricCatalog(), api.listRecords()
+        api.insights(next.record_id), api.metricCatalog(), api.listRecords(), auth.profile()
       ])
       if (results[0].status === 'fulfilled') insights.value = results[0].value
       else insights.value = { items: [], cross: [] }
       if (results[1].status === 'fulfilled') catalog.value = results[1].value.metrics || []
       if (results[2].status === 'fulfilled') historyRecords.value = results[2].value || []
+      if (results[3].status === 'fulfilled') aiConsent.value = !!results[3].value.ai_consent_at
     }
   } catch { /* 接口拦截器已提示错误 */ }
   finally {

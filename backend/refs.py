@@ -1,4 +1,4 @@
-"""参考区间与状态判定：指标徽章与健康得分全部本地计算，不经过大模型。
+"""参考区间与状态判定：适用的成人筛查指标由本地规则计算，不经过大模型。
 
 为什么要本地算：数值判读是确定性逻辑，交给模型会引入幻觉；
 模型只负责"解读"和"建议"，不负责"判读"。
@@ -6,34 +6,47 @@
 
 METRICS = {
     # --- 基础体格 ---
-    "bmi":          {"name": "BMI",           "unit": "",       "low": 18.5, "high": 23.9, "warn_high": 27.9},
-    "sbp":          {"name": "收缩压",         "unit": "mmHg",   "low": 90,   "high": 120,  "warn_high": 139},
-    "dbp":          {"name": "舒张压",         "unit": "mmHg",   "low": 60,   "high": 80,   "warn_high": 89},
+    "bmi":          {"name": "BMI",           "unit": "kg/m²",  "low": 18.5, "high": 23.99, "warn_high": 27.99,
+                     "reference_note": "成人体重筛查界值；不适用于儿童、孕妇等特殊人群。"},
+    "sbp":          {"name": "收缩压",         "unit": "mmHg",   "low": 0,   "high": 139,  "warn_high": 179,
+                     "reference_note": "单次诊室测量值仅作筛查参考；高血压诊断需规范、非同日重复测量。"},
+    "dbp":          {"name": "舒张压",         "unit": "mmHg",   "low": 0,   "high": 89,   "warn_high": 109,
+                     "reference_note": "单次诊室测量值仅作筛查参考；高血压诊断需规范、非同日重复测量。"},
     # --- 血糖 ---
-    "fast_glucose": {"name": "空腹血糖",       "unit": "mmol/L", "low": 3.9,  "high": 6.1,  "warn_high": 7.0},
-    "hba1c":        {"name": "糖化血红蛋白",    "unit": "%",      "low": 3.6,  "high": 6.0,  "warn_high": 6.5},
+    "fast_glucose": {"name": "空腹血糖",       "unit": "mmol/L", "low": 3.9,  "high": 6.09,  "warn_high": 6.99,
+                      "reference_note": "空腹血糖升高用于筛查提示，糖尿病诊断需结合症状及复查结果。"},
+    "hba1c":        {"name": "糖化血红蛋白",    "unit": "%",      "low": None, "high": None, "requires_lab_range": True},
     # --- 血脂 ---
-    "tg":           {"name": "甘油三酯 TG",    "unit": "mmol/L", "low": 0.56, "high": 1.7,  "warn_high": 2.3},
-    "non_hdl":      {"name": "非高密度脂蛋白",  "unit": "mmol/L", "low": None, "high": 3.1,  "warn_high": 4.1},
-    "tc":           {"name": "总胆固醇 TC",    "unit": "mmol/L", "low": None, "high": 5.2,  "warn_high": 6.2},
-    "ldl":          {"name": "低密度脂蛋白 LDL", "unit": "mmol/L", "low": None, "high": 3.4, "warn_high": 4.1},
-    "hdl":          {"name": "高密度脂蛋白 HDL", "unit": "mmol/L", "low": 1.0, "high": 3.5},
+    "tg":           {"name": "甘油三酯 TG",    "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True},
+    "non_hdl":      {"name": "非高密度脂蛋白",  "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True,
+                     "reference_note": "目标值需结合心血管危险分层，按报告参考范围核对。"},
+    "tc":           {"name": "总胆固醇 TC",    "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True},
+    "ldl":          {"name": "低密度脂蛋白 LDL", "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True,
+                     "reference_note": "管理目标取决于总体心血管风险，不使用单一目标诊断异常。"},
+    "hdl":          {"name": "高密度脂蛋白 HDL", "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True},
     # --- 肝功能 ---
-    "alt":          {"name": "ALT 谷丙转氨酶", "unit": "U/L",    "low": None, "high": 40,   "warn_high": 80},
-    "ast":          {"name": "AST 谷草转氨酶", "unit": "U/L",    "low": None, "high": 40,   "warn_high": 80},
-    "ggt":          {"name": "GGT 谷氨酰转肽酶", "unit": "U/L",  "low": None, "high": 45,   "warn_high": 90},
-    "tbill":        {"name": "总胆红素 TBIL",  "unit": "μmol/L", "low": 3.4,  "high": 20.5, "warn_high": 34.2},
+    "alt":          {"name": "ALT 谷丙转氨酶", "unit": "U/L",    "low": None, "high": None, "requires_lab_range": True},
+    "ast":          {"name": "AST 谷草转氨酶", "unit": "U/L",    "low": None, "high": None, "requires_lab_range": True},
+    "ggt":          {"name": "GGT 谷氨酰转肽酶", "unit": "U/L",  "low": None, "high": None, "requires_lab_range": True},
+    "tbill":        {"name": "总胆红素 TBIL",  "unit": "μmol/L", "low": None, "high": None, "requires_lab_range": True},
     # --- 肾功能 ---
     "uric_acid":    {"name": "尿酸",          "unit": "μmol/L", "low": None},
     "creatinine":   {"name": "肌酐",          "unit": "μmol/L", "low": None},
-    "bun":          {"name": "尿素氮 BUN",     "unit": "mmol/L", "low": 2.9,  "high": 8.2,  "warn_high": 10.0},
+    "bun":          {"name": "尿素氮 BUN",     "unit": "mmol/L", "low": None,  "high": None, "requires_lab_range": True},
     # --- 血常规 ---
     "hgb":          {"name": "血红蛋白 HGB",   "unit": "g/L",    "low": None, "high": None},
-    "wbc":          {"name": "白细胞 WBC",     "unit": "10^9/L", "low": 3.5,  "high": 9.5,  "warn_high": 12.0},
-    "plt":          {"name": "血小板 PLT",     "unit": "10^9/L", "low": 125,  "high": 350,  "warn_high": 450},
+    "wbc":          {"name": "白细胞 WBC",     "unit": "10^9/L", "low": None,  "high": None, "requires_lab_range": True},
+    "plt":          {"name": "血小板 PLT",     "unit": "10^9/L", "low": None,  "high": None, "requires_lab_range": True},
     # --- 内分泌 / 甲状腺 ---
-    "tsh":          {"name": "促甲状腺激素 TSH", "unit": "μIU/mL", "low": 0.55, "high": 4.78, "warn_high": 10.0},
+    "tsh":          {"name": "促甲状腺激素 TSH", "unit": "μIU/mL", "low": None, "high": None, "requires_lab_range": True},
 }
+
+REFERENCE_SOURCES = [
+    {"title": "成人体重判定 WS/T 428—2013（含修改单）", "url": "https://wsbz.nhc.gov.cn/wsbzw/article/11/2025/12/409002819addda80019ae350bf2a0026.html"},
+    {"title": "国家卫健委：中国成人高血压筛查与规范测量说明", "url": "https://en.nhc.gov.cn/2020-09/28/c_81774.htm"},
+    {"title": "国家卫健委：中国成人糖尿病防治指南相关表格", "url": "https://www.nhc.gov.cn/wjw/c100175/202108/df1789a9ba174678b1979bc14117b58f/files/1645425839055_46009.pdf"},
+    {"title": "国家卫健委：临床常用生化检验项目参考区间 WS/T 404 系列", "url": "https://www.nhc.gov.cn/wjw/s9492/201301/8148af78e58a4a2a95ad85affa8ad967.shtml"},
+]
 
 # 《医学指标及其建议.xlsx》“补充指标”：19 行中 TBIL 已在指标库，净增 18 项。
 # 说明：有些实验室项目需要检测系统/年龄/性别等条件，未满足时仅展示原始值、标记“未判读”。
@@ -88,7 +101,7 @@ TSH_SYSTEM_RANGES = {
     "迈克": (0.60, 5.40), "新产业": (0.60, 5.40),
 }
 
-# 性别相关区间（未填性别时按男性区间）
+# 性别相关区间。性别或年龄等条件缺失时不作自动判读。
 SEX_RANGES = {
     "uric_acid":  {"male": (208, 428), "female": (155, 357)},
     "creatinine": {"male": (57, 97),   "female": (41, 73)},
@@ -101,6 +114,12 @@ SEX_RANGES = {
     "hct":        {"male": (0.40, 0.50), "female": (0.35, 0.45)},
     "rbc":        {"male": (4.3, 5.8), "female": (3.8, 5.1)},
 }
+# 全国统一且适用条件已知的判读项目；其余项目必须由检验报告提供参考区间。
+for _key in ("uric_acid", "creatinine", "hgb", "ggt", "alt", "ast", "tbill", "pa", "hct", "rbc",
+             "tp", "alb", "alp", "beta2_mg", "ldh", "mcv", "mchc", "mch", "ft3", "ft4", "dbil", "tba", "che", "ibil"):
+    METRICS[_key]["requires_lab_range"] = True
+    METRICS[_key]["low"] = None
+    METRICS[_key]["high"] = None
 
 # 身体光点：指标 -> 部位锚点（百分比坐标，对应全息人体正面底图）
 # 前端不再硬编码坐标，新增指标只要在这里登记就会出现在人体图上
@@ -172,8 +191,10 @@ def _range_for(key: str, sex: str = "unknown", parsed: dict = None):
     meta = METRICS[key]
     parsed = parsed or {}
     age = parsed.get("age")
+    if key == "bmi" and isinstance(age, (int, float)) and age < 18:
+        return None, None
     if key == "tsh":
-        return TSH_SYSTEM_RANGES.get(parsed.get("_lab_system"), (None, None))
+        return None, None
     if meta.get("requires_lab_range"):
         return None, None
     if key == "bun":
@@ -214,10 +235,12 @@ def metric_status(key: str, value: float, sex: str = "unknown", parsed: dict = N
     if lo is None and hi is None:
         return "none"
     if lo is not None and value < lo:
+        if key in ("sbp", "dbp") and value == 0:
+            return "none"
         return "low"
     if hi is not None and value > hi:
         if key == "bmi":
-            return "warning" if value <= 27.9 else "danger"
+            return "warning" if value < 28 else "danger"
         warn_high = METRICS[key].get("warn_high")
         if key in SEX_RANGES:
             return "warning" if value <= hi * 1.15 else "danger"
@@ -351,37 +374,57 @@ def count_abnormal(parsed: dict) -> int:
                and metric_status(k, v, sex, parsed) in ("warning", "danger"))
 
 
-_SCORE_WEIGHT = {"normal": 0, "low": 1.0, "warning": 2.0, "danger": 4.0}
+# 本地筛查分：先在指标组内平均，再按组的相对重要性汇总。
+# 这不是卫健委发布的临床评分，也不预测发病概率。组权重强调常见可干预风险因子。
+SCORE_GROUPS = {
+    "cardiometabolic": {"weight": 35, "keys": {"sbp", "dbp", "fast_glucose", "hba1c"}},
+    "lipids": {"weight": 25, "keys": {"tg", "non_hdl", "tc", "ldl", "hdl"}},
+    "weight": {"weight": 15, "keys": {"bmi"}},
+    "liver_kidney": {"weight": 15, "keys": {"alt", "ast", "ggt", "tbill", "creatinine", "bun"}},
+    "blood": {"weight": 10, "keys": {"hgb", "wbc", "plt", "mcv", "mch", "mchc", "hct", "rbc"}},
+}
+_STATUS_PENALTY = {"normal": 0.0, "low": 0.25, "warning": 0.25, "danger": 0.6}
 
 
 def health_score(parsed: dict) -> int:
-    """综合健康得分 0~100。
-
-    按"已检项目中异常项的加权占比"扣分，而不是固定扣分：
-    体检项目从 9 项增加到 20+ 项时，同样的异常比例仍然得到接近的分数，
-    不会因为项目变多就一律压到 0 分。
-    """
+    """官方参考区间驱动的加权筛查参考分（0-100），不是临床诊断或官方评分。"""
     sex = parsed.get("sex", "unknown")
-    keys = [k for k in parsed
-            if k in METRICS and isinstance(parsed[k], (int, float))
-            and metric_status(k, parsed[k], sex, parsed) != "none"]
-    if not keys:
+    group_scores = []
+    for group in SCORE_GROUPS.values():
+        statuses = [metric_status(k, parsed[k], sex, parsed)
+                    for k in group["keys"] if k in parsed and isinstance(parsed[k], (int, float))]
+        statuses = [s for s in statuses if s in _STATUS_PENALTY]
+        if statuses:
+            penalty = sum(_STATUS_PENALTY[s] for s in statuses) / len(statuses)
+            group_scores.append((group["weight"], penalty))
+    if not group_scores:
         return 100
-    loss = sum(_SCORE_WEIGHT[metric_status(k, parsed[k], sex, parsed)] for k in keys)
-    worst = _SCORE_WEIGHT["danger"] * len(keys)  # 全部偏高时的扣分上限
-    return max(0, min(100, round(100 - 100 * loss / worst)))
+    covered_weight = sum(weight for weight, _ in group_scores)
+    weighted_penalty = sum(weight * penalty for weight, penalty in group_scores) / covered_weight
+    return max(0, min(100, round(100 * (1 - weighted_penalty))))
+
+
+def score_metadata(parsed: dict) -> dict:
+    sex = parsed.get("sex", "unknown")
+    covered = []
+    for key, value in parsed.items():
+        if key in METRICS and isinstance(value, (int, float)) and metric_status(key, value, sex, parsed) != "none":
+            covered.append(key)
+    groups = [{"name": name, "weight": data["weight"],
+               "included": any(key in covered for key in data["keys"])}
+              for name, data in SCORE_GROUPS.items()]
+    return {"score_type": "本地加权筛查参考分", "scorable_count": len(covered),
+            "scorable_metrics": covered, "score_groups": groups,
+            "score_note": "仅为便于跟踪的参考性筛查分，不是卫健委发布的临床评分，不用于诊断或预测疾病概率。不同体检项目覆盖度不同，跨次比较需结合所测项目。",
+            "score_sources": REFERENCE_SOURCES}
 
 
 def score_label(score: int) -> str:
-    if score >= 90:
-        return "优秀"
-    if score >= 80:
-        return "良好"
+    if score >= 85:
+        return "已判读项目总体平稳"
     if score >= 70:
-        return "一般"
-    if score >= 60:
-        return "偏差"
-    return "较差"
+        return "部分项目建议关注"
+    return "多项项目建议复核"
 
 
 def scorable_count(parsed: dict) -> int:

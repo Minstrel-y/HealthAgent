@@ -6,16 +6,19 @@
 import base64
 import json
 import math
+from datetime import date
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 import db
 import llm
 import report_service
+from chronic_service import build_chronic_tracking
+from consent import require_ai_consent, require_health_consent
 from auth import current_user
 from rbac import Actor, require_roles
 from parser import build_history_text, parse_health_text
-from refs import METRICS, CHECK_TYPES, TSH_SYSTEM_RANGES, build_departments, count_abnormal, health_score, score_label, scorable_count
+from refs import METRICS, CHECK_TYPES, TSH_SYSTEM_RANGES, build_departments, count_abnormal, health_score, score_label, scorable_count, score_metadata
 from schemas import RecordIn, RecordUpdateIn
 
 router = APIRouter(prefix="/api", tags=["records"])
@@ -75,6 +78,18 @@ def attach_metadata(metrics, check_type, custom_metrics, lab_system=None):
     return result
 
 
+def normalize_exam_date(value):
+    if not value:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "体检日期格式应为 YYYY-MM-DD") from exc
+    if parsed > date.today():
+        raise HTTPException(400, "体检日期不能晚于今天")
+    return parsed.isoformat()
+
+
 def score_or_none(data):
     """只有存在可按明确参考区间判读的指标才计算评分。"""
     return health_score(data) if scorable_count(data) else None
@@ -106,9 +121,17 @@ def check_types(username: str = Depends(current_user)):
 @router.post("/parse/text")
 def parse_text(payload: dict, username: str = Depends(current_user)):
     """粘贴体检原文 -> 指标。优先走模型，限流时自动降级本地正则。"""
-    text = (payload.get("text") or "").strip()
+    value = payload.get("text")
+    if not isinstance(value, str):
+        raise HTTPException(400, "体检文本格式无效")
+    text = value.strip()
     if not text:
         raise HTTPException(400, "请先粘贴体检文本")
+    if len(text) > 100000:
+        raise HTTPException(400, "体检文本不能超过 10 万字")
+    require_health_consent(username)
+    if not db.user_has_consent(username, "ai"):
+        return {**clean_parsed_result(parse_health_text(text)), "source": "local"}
     try:
         parsed = clean_parsed_result(llm.extract_metrics_from_text(text))
         source = "llm"
@@ -124,9 +147,16 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
     name = (file.filename or "").lower()
     if not name.endswith((".pdf", ".png", ".jpg", ".jpeg")):
         raise HTTPException(400, "仅支持 PDF、PNG、JPG、JPEG 文件")
+    require_health_consent(username)
     data = await file.read(15 * 1024 * 1024 + 1)
     if not data or len(data) > 15 * 1024 * 1024:
         raise HTTPException(400, "文件为空或超过 15 MB")
+    if name.endswith(".pdf") and b"%PDF-" not in data[:1024]:
+        raise HTTPException(400, "上传内容不是有效的 PDF 文件")
+    if name.endswith(".png") and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(400, "上传内容不是有效的 PNG 图片")
+    if name.endswith((".jpg", ".jpeg")) and not data.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(400, "上传内容不是有效的 JPEG 图片")
     try:
         if name.endswith(".pdf"):
             pdf_text = llm.pdf_to_text(data)
@@ -134,6 +164,7 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
                 local = clean_parsed_result(parse_health_text(pdf_text))
                 if any(key in local["metrics"] for key in METRIC_KEYS):
                     return {**local, "source": "pdf_text_local"}
+            require_ai_consent(username)
             metrics, custom = {}, []
             page_errors = []
             images = llm.pdf_to_png_bytes(data, max_pages=2)
@@ -163,6 +194,7 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
                     unique_custom.append(item)
             return {"metrics": metrics, "custom_metrics": unique_custom, "source": "vision"}
         mime = "image/png" if name.endswith(".png") else "image/jpeg"
+        require_ai_consent(username)
         parsed = clean_parsed_result(llm.ocr_image_base64(base64.b64encode(data).decode(), mime))
         if not any(key in parsed["metrics"] for key in METRIC_KEYS) and not parsed["custom_metrics"]:
             raise HTTPException(422, "图片中未识别到数值项目，请上传更清晰的报告")
@@ -180,6 +212,7 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
 def create_record(body: RecordIn, username: str = Depends(current_user),
                   actor: Actor = Depends(require_roles("user", "admin"))):
     """保存一条体检记录并生成 AI 报告。报告生成失败也保留记录，方便事后补。"""
+    require_health_consent(username)
     metrics = clean_metrics((body.metrics or {}).model_dump() if body.metrics else {})
     has_metric = any(k in metrics for k in METRIC_KEYS)
     if not has_metric and not body.extra_text.strip() and not clean_custom_metrics(body.custom_metrics):
@@ -192,11 +225,16 @@ def create_record(body: RecordIn, username: str = Depends(current_user),
         raw += f"\n其他检查项目：{body.extra_text.strip()}"
 
     stored = attach_metadata(metrics, body.check_type, body.custom_metrics, body.lab_system)
+    if exam_date := normalize_exam_date(body.exam_date):
+        stored["_exam_date"] = exam_date
     record_id = db.insert_record(username, raw, stored)
     records = db.get_records(username)
 
-    report, error = report_service.generate_report(
-        stored, build_history_text(records), extra_text=body.extra_text.strip())
+    if db.user_has_consent(username, "ai"):
+        report, error = report_service.generate_report(
+            stored, build_history_text(records), extra_text=body.extra_text.strip())
+    else:
+        report, error = report_service.local_report(stored), None
     db.update_report(record_id, report)
 
     return {"record_id": record_id, "metrics": stored, "report": report, "report_error": error}
@@ -212,6 +250,7 @@ def list_records(username: str = Depends(current_user)):
         **record_metadata(r["parsed_data"]),
         "score": score_or_none(r["parsed_data"]),
         "score_label": score_name(score_or_none(r["parsed_data"])),
+        **score_metadata(r["parsed_data"]),
         "has_report": r["report"] is not None,
         "report_source": (r["report"] or {}).get("source", "ai"),
         "risk_level": (r["report"] or {}).get("risk_level"),
@@ -230,6 +269,7 @@ def get_record(record_id: int, username: str = Depends(current_user)):
 def gen_report(record_id: int, username: str = Depends(current_user),
                actor: Actor = Depends(require_roles("user", "admin"))):
     """给某条记录补生成 AI 解读。"""
+    require_ai_consent(username)
     r = db.get_record(username, record_id)
     if not r:
         raise HTTPException(404, "记录不存在")
@@ -243,6 +283,7 @@ def gen_report(record_id: int, username: str = Depends(current_user),
 def update_record(record_id: int, body: RecordUpdateIn, username: str = Depends(current_user),
                   actor: Actor = Depends(require_roles("user", "admin"))):
     """修改记录指标并重新生成 AI 解读。指标会被清理后整体覆盖。"""
+    require_health_consent(username)
     r = db.get_record(username, record_id)
     if not r:
         raise HTTPException(404, "记录不存在")
@@ -251,6 +292,9 @@ def update_record(record_id: int, body: RecordUpdateIn, username: str = Depends(
     stored = attach_metadata(metrics, body.check_type or r["parsed_data"].get("_check_type", "general"),
                              body.custom_metrics if body.custom_metrics is not None else r["parsed_data"].get("_custom_metrics", []),
                              body.lab_system if body.lab_system is not None else r["parsed_data"].get("_lab_system"))
+    exam_date = normalize_exam_date(body.exam_date if body.exam_date is not None else r["parsed_data"].get("_exam_date"))
+    if exam_date:
+        stored["_exam_date"] = exam_date
     if not metrics and not stored["_custom_metrics"]:
         raise HTTPException(400, "没有可用指标，请至少保留一项")
 
@@ -260,8 +304,11 @@ def update_record(record_id: int, body: RecordUpdateIn, username: str = Depends(
 
     # 指标变了，旧解读不再匹配：先清掉，成功则覆盖，失败则保持「未生成」供用户补生成
     db.update_report(record_id, None)
-    report, error = report_service.generate_report(
-        stored, build_history_text(db.get_records(username)))
+    if db.user_has_consent(username, "ai"):
+        report, error = report_service.generate_report(
+            stored, build_history_text(db.get_records(username)))
+    else:
+        report, error = report_service.local_report(stored), None
     db.update_report(record_id, report)
 
     return {"metrics": stored, "report": report, "report_error": error}
@@ -316,6 +363,7 @@ def overview(username: str = Depends(current_user)):
         "abnormal_count": count_abnormal(parsed),
         "score": score,
         "score_label": score_name(score),
+        **score_metadata(parsed),
         "score_delta": None if prev_score is None or score is None else score - prev_score,
         "bmi_delta": None if (prev_bmi is None or parsed.get("bmi") is None)
                      else round(parsed["bmi"] - prev_bmi, 1),
@@ -336,3 +384,9 @@ def trend(username: str = Depends(current_user)):
         if vals:
             series[key] = vals
     return {"points": points, "series": series}
+
+
+@router.get("/trend/chronic")
+def chronic_trend(username: str = Depends(current_user)):
+    """按用户自己的历次报告生成成人慢性病相关指标跟踪。"""
+    return build_chronic_tracking(db.get_records(username))

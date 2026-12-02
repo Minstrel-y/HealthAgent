@@ -6,13 +6,14 @@ import Entry from '@/views/Entry.vue'
 import Trend from '@/views/Trend.vue'
 import History from '@/views/History.vue'
 import Chat from '@/views/Chat.vue'
+import Reviews from '@/views/Reviews.vue'
 import Settings from '@/views/Settings.vue'
 import StaffWorkspace from '@/views/StaffWorkspace.vue'
 
 export const homeForRole = (role) => role === 'admin' ? '/admin/dashboard' : role === 'doctor' ? '/doctor/dashboard' : '/overview'
 const userRoutes = [
   ['/overview', '报告总览', Overview], ['/entry', '录入体检', Entry],
-  ['/trend', '指标趋势', Trend], ['/history', '历史档案', History], ['/chat', 'AI 问答', Chat]
+  ['/trend', '指标趋势', Trend], ['/history', '历史档案', History], ['/reviews', '医生解读', Reviews], ['/chat', 'AI 问答', Chat]
 ].map(([path, title, component]) => ({ path, component, meta: { title, roles: ['user'] } }))
 const roleRoutes = (role, sections) => sections.map(([section, title]) => ({
   path: `/${role}/${section}`, component: StaffWorkspace,

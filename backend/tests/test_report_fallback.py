@@ -38,6 +38,8 @@ class ReportFallbackTests(unittest.TestCase):
              patch.object(staff_router.db, "get_records", return_value=[record]), \
              patch.object(staff_router.db, "update_report") as save, \
              patch.object(staff_router.db, "audit_events") as audit, \
+             patch.object(staff_router, "require_ai_consent"), \
+             patch.object(records_router, "require_ai_consent"), \
              patch.object(records_router, "build_history_text", return_value=""), \
              patch("parser.build_history_text", return_value=""), \
              patch.object(staff_router.report_service, "generate_report", return_value=(fallback, "AI 服务暂不可用")):
@@ -49,21 +51,25 @@ class ReportFallbackTests(unittest.TestCase):
         audit.assert_called_once_with("admin", "admin.generate_local_report", "patient", 15)
 
     def test_other_model_failures_are_service_unavailable(self):
-        with patch.object(analysis_router.db, "get_records", return_value=[{"parsed_data": self.parsed}]), \
+        with patch.object(analysis_router, "require_ai_consent"), \
+             patch.object(analysis_router.db, "get_records", return_value=[{"parsed_data": self.parsed}]), \
              patch.object(analysis_router, "build_history_text", return_value=""), \
              patch.object(llm, "trend_summary", side_effect=llm.LLMError("Arrearage")):
             with self.assertRaises(HTTPException) as trend_error:
                 analysis_router.trend_analysis("patient")
         self.assertEqual(trend_error.exception.status_code, 503)
 
-        with patch.object(analysis_router.db, "get_records", return_value=[]), \
+        with patch.object(analysis_router, "require_ai_consent"), \
+             patch.object(analysis_router.db, "get_records", return_value=[]), \
              patch.object(llm, "ask_question", side_effect=llm.LLMError("Arrearage")):
             with self.assertRaises(HTTPException) as chat_error:
                 analysis_router.chat(QuestionIn(question="你好"), "patient")
         self.assertEqual(chat_error.exception.status_code, 503)
 
-        upload = UploadFile(file=io.BytesIO(b"test"), filename="sample.png")
-        with patch.object(llm, "ocr_image_base64", side_effect=llm.LLMError("Arrearage")):
+        upload = UploadFile(file=io.BytesIO(b"\x89PNG\r\n\x1a\n"), filename="sample.png")
+        with patch.object(records_router, "require_health_consent"), \
+             patch.object(records_router, "require_ai_consent"), \
+             patch.object(llm, "ocr_image_base64", side_effect=llm.LLMError("Arrearage")):
             with self.assertRaises(HTTPException) as image_error:
                 asyncio.run(records_router.parse_file(upload, "patient"))
         self.assertEqual(image_error.exception.status_code, 503)

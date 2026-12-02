@@ -5,7 +5,7 @@
 
     <header class="app-header">
       <div class="brand">
-        <span class="brand-mark">🩺</span>
+        <span class="brand-mark" aria-hidden="true">H</span>
         <span class="brand-text">
           <b>康鉴智航</b>
           <span>健康干预 AI 智能体</span>
@@ -60,12 +60,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { auth } from '@/api'
+import { clearChatSession } from '@/composables/useChatSession'
 import LingbaoAI from '@/components/LingbaoAI.vue'
 
 const route = useRoute()
 const router = useRouter()
 // 灵宝对 user/doctor/admin 三类角色都显示，仅在登录页隐藏；
-// 聊天内容按账号隔离（useChatSession 以 ha_user 为 key 落 localStorage），互不串台。
+// 聊天内容按账号隔离，仅在当前浏览器会话保存。
 const showLingbao = computed(() => !publicPage.value)
 const publicPage = computed(() => route.path === '/login')
 const profile = ref({ avatar: '', nickname: '', font_scale: 1, role: 'user' })
@@ -78,20 +79,21 @@ const userMenus = [
   { path: '/entry', title: '录入体检', icon: '✎' },
   { path: '/trend', title: '指标趋势', icon: '◹' },
   { path: '/history', title: '历史档案', icon: '▤' },
+  { path: '/reviews', title: '医生解读', icon: '✚' },
   { path: '/chat', title: 'AI 问答', icon: '◍' },
-  { path: '/settings', title: '个人设置', icon: '⚙' }
+  { path: '/settings', title: '个人设置', icon: '设' }
 ]
 const doctorMenus = [
-  { path: '/doctor/dashboard', title: '医生工作台', icon: '🩺' },
+  { path: '/doctor/dashboard', title: '医生工作台', icon: 'D' },
   { path: '/doctor/reports', title: '体检报告', icon: '▤' },
   { path: '/doctor/trends', title: '健康趋势', icon: '◹' },
-  { path: '/settings', title: '个人设置', icon: '⚙' }
+  { path: '/settings', title: '个人设置', icon: '设' }
 ]
 const adminMenus = [
   { path: '/admin/dashboard', title: '数据维护', icon: '◲' },
   { path: '/admin/users', title: '用户管理', icon: '♙' },
   { path: '/admin/audit', title: '操作日志', icon: '◷' },
-  { path: '/settings', title: '个人设置', icon: '⚙' }
+  { path: '/settings', title: '个人设置', icon: '设' }
 ]
 const menus = computed(() => role.value === 'doctor' ? doctorMenus : role.value === 'admin' ? adminMenus : userMenus)
 
@@ -125,6 +127,7 @@ const toggleNav = () => {
 }
 
 const logout = () => {
+  clearChatSession()
   localStorage.removeItem('ha_token')
   localStorage.removeItem('ha_user')
   localStorage.removeItem('ha_font_scale')

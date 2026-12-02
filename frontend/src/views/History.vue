@@ -7,7 +7,9 @@
 
     <div v-else-if="rows.length">
       <el-table :data="rows" border stripe style="width:100%;border-radius:12px;overflow:hidden;">
-        <el-table-column prop="record_time" label="体检时间" width="180" />
+        <el-table-column label="体检日期 / 录入时间" width="180">
+          <template #default="{ row }">{{ row.metrics?._exam_date || row.record_time }}<span v-if="!row.metrics?._exam_date" class="muted">（录入）</span></template>
+        </el-table-column>
         <el-table-column prop="check_type_name" label="检查类型" width="135" />
         <el-table-column label="BMI">
           <template #default="{ row }">{{ fmtCell(row.metrics?.bmi) }}</template>
@@ -33,11 +35,12 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="315" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="toggle(row.id)">详情</el-button>
+            <el-button link type="success" size="small" @click="$router.push({ path: '/reviews', query: { record_id: row.id } })">申请医生解读</el-button>
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button v-if="!row.has_report || row.report_source === 'local_rules'" link type="success" size="small" :loading="genId === row.id"
+            <el-button v-if="aiConsent && (!row.has_report || row.report_source === 'local_rules')" link type="success" size="small" :loading="genId === row.id"
                        @click="gen(row)">{{ row.has_report ? '重试 AI' : '生成解读' }}</el-button>
             <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
           </template>
@@ -92,6 +95,9 @@
     <el-dialog v-model="editVisible" :title="'修改记录｜' + editingTime" width="680px" destroy-on-close>
       <div class="muted" style="margin:-8px 0 14px;">修改后会自动重新生成 AI 解读；留空的项会从记录中移除。</div>
       <el-form label-width="150px">
+        <el-form-item label="实际体检日期">
+          <el-date-picker v-model="editExamDate" type="date" value-format="YYYY-MM-DD" placeholder="请选择报告上的检查日期" :disabled-date="isFutureDate" style="width:100%" />
+        </el-form-item>
         <el-form-item label="检查类型">
           <el-select v-model="editType" style="width:100%">
             <el-option v-for="t in checkTypes" :key="t.key" :label="t.name" :value="t.key" />
@@ -129,10 +135,11 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { api } from '@/api'
+import { api, auth } from '@/api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(true)
+const aiConsent = ref(false)
 const raw = ref([])
 const expanded = ref([])
 const details = ref({})
@@ -154,6 +161,8 @@ const editSource = ref({})
 const editingId = ref(null)
 const editingTime = ref('')
 const savingEdit = ref(false)
+const editExamDate = ref('')
+const isFutureDate = (day) => day.getTime() > Date.now()
 
 const rows = computed(() => [...raw.value].reverse())
 // 展开的行带上 detail（原来模板读 row.detail 但从未赋值，导致展开即报错）
@@ -232,6 +241,7 @@ const openEdit = (row) => {
   editingId.value = row.id
   editingTime.value = row.record_time
   editSource.value = { ...(row.metrics || {}) }
+  editExamDate.value = editSource.value._exam_date || ''
   const form = { sex: null, age: null, height: null, weight: null }
   for (const [k, v] of Object.entries(editSource.value)) {
     // 元数据包含字符串和对象，绝不能丢进 el-input-number。
@@ -273,7 +283,8 @@ const saveEdit = async () => {
   }
   savingEdit.value = true
   try {
-    const res = await api.updateRecord(editingId.value, { metrics, check_type: editType.value, custom_metrics })
+    const res = await api.updateRecord(editingId.value, { metrics, check_type: editType.value,
+      custom_metrics, exam_date: editExamDate.value || '' })
     if (res.report_error) {
       ElMessage.warning(`指标已保存；${res.report_error}`)
     } else {
@@ -321,7 +332,7 @@ const loadCatalog = async () => {
 }
 
 onMounted(async () => {
-  await Promise.all([loadCatalog(), load().catch(() => {})])
+  await Promise.all([loadCatalog(), load().catch(() => {}), auth.profile().then(p => { aiConsent.value = !!p.ai_consent_at }).catch(() => {})])
   loading.value = false
 })
 </script>
