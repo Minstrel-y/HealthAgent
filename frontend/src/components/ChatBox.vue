@@ -22,7 +22,7 @@
         <b style="color:var(--ink);font-size:15px;">有什么健康问题想问？</b>
         <div class="muted" style="margin-top:6px;">可以直接输入，也可以点下面的快捷问题</div>
         <div class="quick-wrap">
-          <button v-for="q in quick" :key="q" class="quick" @click="send(q)">{{ q }}</button>
+          <button v-for="q in quick" :key="q" class="quick" :disabled="busy" @click="send(q)">{{ q }}</button>
         </div>
       </div>
 
@@ -79,7 +79,7 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -150,16 +150,17 @@ const finishTyping = () => {
 }
 
 const send = async (q) => {
+  if (busy.value) return
   const text = (typeof q === 'string' ? q : input.value).trim()
   if (!text) return
-  finishTyping()
 
-  messages.value.push({ role: 'user', content: text })
+  const userMessage = reactive({ role: 'user', content: text })
+  messages.value.push(userMessage)
   input.value = ''
   busy.value = true
   await scrollBottom()
 
-  const ai = { role: 'ai', content: '', typing: true, full: '' }
+  const ai = reactive({ role: 'ai', content: '', typing: true, full: '' })
   messages.value.push(ai)
   await scrollBottom()
 
@@ -169,11 +170,12 @@ const send = async (q) => {
     typeOut(ai, ai.full)
   } catch {
     // 失败时移除用户那条与占位气泡，并给出提示
-    const idx = messages.value.findIndex((x) => x === ai)
-    if (idx > -1) messages.value.splice(idx, 1)
-    messages.value.pop()
+    for (const message of [ai, userMessage]) {
+      const idx = messages.value.findIndex((x) => x === message)
+      if (idx > -1) messages.value.splice(idx, 1)
+    }
     busy.value = false
-    ElMessage.error('提问失败，通常是额度限流，稍等约 1 分钟再试一次')
+    ElMessage.error('AI 问答暂不可用，请确认模型服务状态后重试')
   }
 }
 

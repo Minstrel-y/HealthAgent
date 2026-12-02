@@ -170,7 +170,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as echarts from 'echarts'
@@ -196,6 +196,7 @@ const auditLogs = ref([])
 const trendMetric = ref('fast_glucose')
 const trendChartRef = ref(null)
 let trendChart = null
+const resizeTrend = () => trendChart?.resize()
 const trendRows = computed(() => records.value.slice().reverse().filter(r => typeof r.parsed_data?.[trendMetric.value] === 'number').map(r => ({date: r.record_time, value: r.parsed_data[trendMetric.value]})))
 const saving = ref(false)
 const editorVisible = ref(false)
@@ -277,13 +278,17 @@ const metricRows = computed(() => {
 
 async function loadAudit() {
   if (!isAdmin.value) return
-  const result = await staffApi.adminAuditLogs()
-  auditLogs.value = result.items || []
+  try {
+    const result = await staffApi.adminAuditLogs()
+    auditLogs.value = result.items || []
+  } catch { /* 接口拦截器已提示错误 */ }
 }
 async function loadPatients() {
   if (!authorized.value) return
-  const result = await staffApi.patients(keyword.value)
-  patients.value = result.patients || []
+  try {
+    const result = await staffApi.patients(keyword.value)
+    patients.value = result.patients || []
+  } catch { /* 接口拦截器已提示错误 */ }
 }
 async function changePatientRole(person, newRole) {
   if (!isAdmin.value || newRole === person.role) return
@@ -300,19 +305,28 @@ async function choosePatient(username) {
   selectedUser.value = username
   selectedRecord.value = null
   diagnoses.value = []
-  const result = await staffApi.records(username)
-  records.value = (result.records || []).slice().reverse()
+  records.value = []
+  try {
+    const result = await staffApi.records(username)
+    if (selectedUser.value === username) records.value = (result.records || []).slice().reverse()
+  } catch { /* 接口拦截器已提示错误 */ }
 }
 async function selectRecord(record) {
-  selectedRecord.value = await staffApi.record(record.id)
-  await loadDiagnoses()
+  try {
+    const result = await staffApi.record(record.id)
+    if (selectedUser.value !== result.username) return
+    selectedRecord.value = result
+    await loadDiagnoses()
+  } catch { /* 接口拦截器已提示错误 */ }
 }
 async function loadDiagnoses() {
   if (!selectedRecord.value) return
-  const data = await staffApi.diagnoses(selectedRecord.value.id)
-  diagnoses.value = data.diagnoses || []
+  const recordId = selectedRecord.value.id
+  const data = await staffApi.diagnoses(recordId)
+  if (selectedRecord.value?.id === recordId) diagnoses.value = data.diagnoses || []
 }
 async function saveDiagnosis() {
+  if (saving.value) return
   if (!selectedRecord.value || !diagnosis.title || !diagnosis.impression || !diagnosis.advice) {
     ElMessage.warning('请填写标题、临床评估和处理建议')
     return
@@ -323,7 +337,8 @@ async function saveDiagnosis() {
     Object.assign(diagnosis, { title: '', impression: '', advice: '', follow_up: '' })
     await loadDiagnoses()
     ElMessage.success('诊断意见已保存（原始体检数据未改变）')
-  } finally { saving.value = false }
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally { saving.value = false }
 }
 function openEditor() {
   if (!isAdmin.value || !selectedRecord.value) return
@@ -338,7 +353,7 @@ function openEditor() {
   editorVisible.value = true
 }
 async function saveAdminEdit() {
-  if (!isAdmin.value || !selectedRecord.value) return
+  if (saving.value || !isAdmin.value || !selectedRecord.value) return
   const metrics = {}
   if (editSex.value) metrics.sex = editSex.value
   if (editAge.value != null) metrics.age = editAge.value
@@ -349,6 +364,20 @@ async function saveAdminEdit() {
     if (Object.hasOwn(metrics, row.key)) { ElMessage.warning(`指标 ${row.key} 重复`); return }
     metrics[row.key] = n
   }
+  const customRows = editCustom.value.filter(x => String(x.name || '').trim() || String(x.value ?? '').trim())
+  if (customRows.some(x => !String(x.name || '').trim() || String(x.value ?? '').trim() === '' || !Number.isFinite(Number(x.value)))) {
+    ElMessage.warning('请补全自定义项目名称和有效数值')
+    return
+  }
+  const names = customRows.map(x => x.name.trim().toLowerCase())
+  if (new Set(names).size !== names.length) {
+    ElMessage.warning('自定义项目名称不能重复')
+    return
+  }
+  if (!Object.keys(metrics).some(key => key !== 'sex' && key !== 'age') && !customRows.length) {
+    ElMessage.warning('请至少保留一项检查指标')
+    return
+  }
   saving.value = true
   try {
     const origin = selectedRecord.value.parsed_data || {}
@@ -358,33 +387,41 @@ async function saveAdminEdit() {
       raw_text: editRaw.value,
       check_type: origin._check_type || 'general',
       lab_system: origin._lab_system || null,
-      custom_metrics: editCustom.value.filter(x => x.name && x.value !== '')
+      custom_metrics: customRows.map(x => ({ name: x.name.trim(), value: Number(x.value),
+        unit: String(x.unit || '').trim(), reference: String(x.reference || '').trim() }))
     })
     editorVisible.value = false
     await choosePatient(selectedUser.value)
     await selectRecord({ id: editedRecordId })
     ElMessage.success('修改成功；旧 AI 解读已清除，请按需重新生成')
-  } finally { saving.value = false }
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally { saving.value = false }
 }
 async function regenerateReport() {
-  if (!isAdmin.value || !selectedRecord.value) return
+  if (saving.value || !isAdmin.value || !selectedRecord.value) return
   saving.value = true
   try {
-    await staffApi.adminRegenerateReport(selectedRecord.value.id)
+    const result = await staffApi.adminRegenerateReport(selectedRecord.value.id)
     await selectRecord({ id: selectedRecord.value.id })
-    ElMessage.success('已重新生成 AI 解读')
-  } finally { saving.value = false }
+    if (result.report_error) ElMessage.warning(result.report_error)
+    else ElMessage.success('已重新生成 AI 解读')
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally { saving.value = false }
 }
 async function removeRecord() {
   if (!isAdmin.value || !selectedRecord.value) return
-  await ElMessageBox.confirm('此操作将删除该体检记录及关联医生意见，确认继续？', '管理员删除', { type:'warning' })
-  await staffApi.adminDeleteRecord(selectedRecord.value.id)
-  await choosePatient(selectedUser.value)
-  ElMessage.success('已删除')
+  try {
+    await ElMessageBox.confirm('此操作将删除该体检记录及关联医生意见，确认继续？', '管理员删除', { type:'warning' })
+  } catch { return }
+  try {
+    await staffApi.adminDeleteRecord(selectedRecord.value.id)
+    await choosePatient(selectedUser.value)
+    ElMessage.success('已删除')
+  } catch { /* 接口拦截器已提示错误 */ }
 }
 
 onMounted(async () => {
-  window.addEventListener('resize', () => trendChart?.resize())
+  window.addEventListener('resize', resizeTrend)
   try {
     const profile = await auth.profile()
     role.value = profile?.role ?? profile?.profile?.role ?? 'user'
@@ -398,6 +435,11 @@ onMounted(async () => {
   } catch (error) {
     ElMessage.error(error?.message || '工作台加载失败')
   } finally { loadingProfile.value = false }
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeTrend)
+  trendChart?.dispose()
+  trendChart = null
 })
 watch(section, async (value) => {
   selectedRecord.value = null

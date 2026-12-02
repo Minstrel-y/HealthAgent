@@ -14,6 +14,10 @@ if _env_file.exists():
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
+AI_PROVIDER = os.environ.get("AI_PROVIDER", "dashscope").lower()
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
 
 # JWT
 JWT_SECRET = os.environ.get("JWT_SECRET", "health-agent-dev-secret-change-me")
@@ -28,19 +32,6 @@ FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
 UPLOAD_DIR = BASE_DIR / "backend" / "uploads"
 AVATAR_DIR = UPLOAD_DIR / "avatars"
 AVATAR_DIR.mkdir(parents=True, exist_ok=True)
-
-# ---------------------------------------------------------------- 微信登录
-# 真实微信扫码登录需要「微信开放平台 - 网站应用」：
-#   企业认证主体（个人开发者无法申请）+ ICP 备案域名 + 回调域名白名单。
-# 未配置 AppID 时自动降级为「演示模式」：二维码仍可扫（或点模拟确认），
-# 走本地确认流程，交互完全一致；日后拿到资质只需补齐这三个环境变量。
-WECHAT_APPID = os.environ.get("WECHAT_APPID", "")
-WECHAT_SECRET = os.environ.get("WECHAT_SECRET", "")
-WECHAT_REDIRECT_URI = os.environ.get("WECHAT_REDIRECT_URI", "")
-WECHAT_DEMO = os.environ.get("WECHAT_DEMO", "")  # 强制演示模式填 1
-PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://127.0.0.1:8124")
-
-WECHAT_ENABLED = bool(WECHAT_APPID and WECHAT_SECRET and WECHAT_REDIRECT_URI) and WECHAT_DEMO != "1"
 
 # 文本模型候选（按优先级）：实测同一 Key 下 qwen-turbo 常被限流，qwen-plus 更稳
 MODEL_CANDIDATES = ["qwen-plus", "qwen-turbo", "qwen-max"]

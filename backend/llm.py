@@ -1,20 +1,58 @@
-"""大模型层：所有 dashscope 调用集中在这里，路由层不直接接触模型。"""
+"""大模型层：DeepSeek / DashScope 调用集中在这里。"""
 import json
 import math
 import re
 import time
 
 import dashscope
+import requests
 from dashscope import MultiModalConversation
 
-from config import DASHSCOPE_API_KEY, MODEL_CANDIDATES, VL_MODELS
-from refs import DEPARTMENTS, METRICS, OTHER_DEPT, STATUS_LABEL, build_departments
+from config import (AI_PROVIDER, DASHSCOPE_API_KEY, DEEPSEEK_API_KEY,
+                    DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, MODEL_CANDIDATES, VL_MODELS)
+from refs import METRICS, STATUS_LABEL, build_departments
 
 dashscope.api_key = DASHSCOPE_API_KEY
 
 
 class LLMError(RuntimeError):
     pass
+
+
+def _deepseek_completion(messages, expect_json=False):
+    if not DEEPSEEK_API_KEY:
+        raise LLMError("DeepSeek API Key 未配置")
+    payload = {"model": DEEPSEEK_MODEL, "messages": messages, "max_tokens": 4096}
+    if expect_json:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        response = requests.post(
+            f"{DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {DEEPSEEK_API_KEY}"},
+            json=payload, timeout=(10, 90),
+        )
+        data = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise LLMError("DeepSeek 连接失败或响应无效") from exc
+    if not isinstance(data, dict):
+        raise LLMError("DeepSeek 响应格式无效")
+    if response.status_code != 200:
+        error = data.get("error") or {}
+        if not isinstance(error, dict):
+            error = {"message": str(error)}
+        raise LLMError(f"DeepSeek 请求失败（{response.status_code}：{error.get('code') or error.get('message') or '未知错误'}）")
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError("DeepSeek 未返回有效内容") from exc
+    if not isinstance(content, str) or not content.strip():
+        raise LLMError("DeepSeek 返回了空内容")
+    if expect_json:
+        try:
+            return _extract_json(content)
+        except (ValueError, TypeError) as exc:
+            raise LLMError("DeepSeek 未返回有效 JSON") from exc
+    return content
 
 
 def _call(messages, expect_json=False):
@@ -24,6 +62,8 @@ def _call(messages, expect_json=False):
     所以按顺序逐个尝试；只有"限流/额度"类错误才换模型或等待重试，
     鉴权、参数错误立即抛，避免无意义等待。
     """
+    if AI_PROVIDER == "deepseek":
+        return _deepseek_completion(messages, expect_json)
     last_err = None
     for model in MODEL_CANDIDATES:
         for attempt, wait in enumerate([0, 15, 35], start=1):
@@ -210,8 +250,12 @@ def _content_to_text(content) -> str:
 
 
 def ocr_image_base64(b64: str, mime: str = "image/png") -> dict:
-    import base64 as _b64  # 保持接口清晰，调用方已转好 base64
-    _ = _b64
+    if AI_PROVIDER == "deepseek":
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": OCR_PROMPT},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+        ]}]
+        return _normalize_metrics(_deepseek_completion(messages, expect_json=True))
     messages = [{
         "role": "user",
         "content": [{"image": f"data:{mime};base64,{b64}"}, {"text": OCR_PROMPT}],
@@ -244,13 +288,19 @@ def pdf_to_png_bytes(pdf_bytes: bytes, max_pages: int = 2) -> list:
         import pymupdf as fitz
     except ImportError:
         import fitz
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    images = []
-    for i, page in enumerate(doc):
-        if i >= max_pages:
-            break
-        images.append(page.get_pixmap(dpi=150).tobytes("png"))
-    return images
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        return [doc[i].get_pixmap(dpi=150).tobytes("png")
+                for i in range(min(len(doc), max_pages))]
+
+
+def pdf_to_text(pdf_bytes: bytes, max_pages: int = 20) -> str:
+    """读取文字型 PDF 的报告内容；扫描件会返回空字符串。"""
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        return "\n".join(doc[i].get_text(sort=True) for i in range(min(len(doc), max_pages)))[:50000]
 
 
 # ---------------- 报告 / 问答 / 趋势 ----------------
@@ -290,22 +340,24 @@ REPORT_SYSTEM_PROMPT = """你是健康体检AI分析助手。系统已完成指�
 
 
 def generate_report(parsed: dict, history_text: str, extra_text: str = "") -> dict:
+    present_departments = [group["name"] for group in build_departments(parsed)]
     extra_block = (f"\n用户补充的其他检查项目/描述（同样只解读提到过的，不要编造数值）：\n{extra_text[:1500]}\n"
                    if extra_text else "")
     messages = [
         {"role": "system", "content": REPORT_SYSTEM_PROMPT},
         {"role": "user", "content": f"""本次体检指标（已判读）：
 {_metrics_brief(parsed)}
+departments 中的 name 只能使用以下本次实际科室名称，并逐一覆盖：{', '.join(present_departments)}。
 {extra_block}
 历史体检记录：
 {history_text}"""},
     ]
     data = _call(messages, expect_json=True)
-    valid = {d for d, _ in DEPARTMENTS} | {OTHER_DEPT}
     data.setdefault("risk_level", "medium")
     data.setdefault("summary", "")
     data.setdefault("departments", [])
-    data["departments"] = [d for d in data["departments"] if d.get("name") in valid]
+    data["departments"] = [d for d in data["departments"]
+                           if isinstance(d, dict) and d.get("name") in present_departments]
     return data
 
 

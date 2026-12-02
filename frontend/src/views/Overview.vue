@@ -99,9 +99,10 @@
                 <b v-if="selectedSystem"><em class="tag" :class="selectedSystem.status === 'unrated' ? 'none' : selectedSystem.status">{{ selectedSystemStatus }}</em></b>
                 <b v-else><em class="risk" :class="data.report ? data.report.risk_level : 'medium'">{{ riskText }}</em></b>
               </div>
-              <p class="fx-text">{{ selectedSystem ? systemRiskMessage : (data.report && data.report.summary ? data.report.summary : '本条记录还没有 AI 解读，可补生成；模型暂不可用时仍能查看本地规则。') }}</p>
-              <el-button v-if="!data.report" size="small" type="primary" style="margin-top:10px;"
-                         :loading="genLoading" @click="genReport">生成 AI 解读</el-button>
+              <p class="fx-text">{{ selectedSystem ? systemRiskMessage : (data.report && data.report.summary ? data.report.summary : '本条记录还没有解读，可补生成；模型暂不可用时仍能查看本地规则。') }}</p>
+              <span v-if="!selectedSystem && data.report?.source === 'local_rules'" class="muted">本地规则解读 · AI 服务暂不可用</span>
+              <el-button v-if="!data.report || data.report.source === 'local_rules'" size="small" type="primary" style="margin-top:10px;"
+                         :loading="genLoading" @click="genReport">{{ data.report ? '重试 AI 解读' : '生成 AI 解读' }}</el-button>
             </div>
           </div>
 
@@ -163,7 +164,7 @@
 
             <!-- 右下：全局 → 当前系统 → 当前指标，点击时联动；不重复调用大模型 -->
             <div class="fx-card fx-interact-card fx-advice-card">
-              <div class="fx-cap">{{ selectedMetric ? 'METRIC INSIGHT' : selectedSystem ? 'SYSTEM INSIGHT' : 'AI INSIGHT' }} <i>06</i></div>
+              <div class="fx-cap">{{ selectedMetric ? 'METRIC INSIGHT' : selectedSystem ? 'SYSTEM INSIGHT' : data.report?.source === 'local_rules' ? 'LOCAL INSIGHT' : 'AI INSIGHT' }} <i>06</i></div>
               <div class="fx-card-head">
                 <div class="fx-title">{{ selectedMetric ? `${selectedMetric.name} · 专项解读` : selectedSystem ? `${selectedSystem.label} · 相关解读` : '智能健康解读' }}</div>
                 <button v-if="selectedMetric" class="fx-text-button" type="button" @click="selectedMetricKey = null">返回系统</button>
@@ -268,6 +269,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '@/api'
+import { ElMessage } from 'element-plus'
 import BodyMap2D from '@/components/BodyMap2D.vue'
 import ChatBox from '@/components/ChatBox.vue'
 import InsightPanel from '@/components/InsightPanel.vue'
@@ -541,6 +543,7 @@ watch(mergedDepartments, (list) => {
 }, { immediate: true })
 
 const load = async () => {
+  if (loading.value && data.value.record_id) return
   loading.value = true
   try {
     const next = await api.overview()
@@ -564,17 +567,21 @@ const load = async () => {
       if (results[1].status === 'fulfilled') catalog.value = results[1].value.metrics || []
       if (results[2].status === 'fulfilled') historyRecords.value = results[2].value || []
     }
-  } finally {
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally {
     loading.value = false
   }
 }
 
 const genReport = async () => {
+  if (genLoading.value || !data.value.record_id) return
   genLoading.value = true
   try {
-    await api.genReport(data.value.record_id)
+    const result = await api.genReport(data.value.record_id)
     await load()
-  } finally {
+    if (result.report_error) ElMessage.warning(result.report_error)
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally {
     genLoading.value = false
   }
 }
@@ -800,15 +807,17 @@ onMounted(load)
   box-shadow: var(--sh-xs);
 }
 .dept-collapse :deep(.el-collapse-item__header) {
-  height: 54px;
-  line-height: 54px;
-  padding: 0 18px;
+  min-height: 54px;
+  height: auto;
+  line-height: 1.4;
+  padding: 10px 18px;
   border-bottom: 1px solid var(--line-soft);
   font-size: 14px;
 }
+.dept-collapse :deep(.el-collapse-item__header .tag) { line-height: 1.2; }
 .dept-collapse :deep(.el-collapse-item__wrap) { border-bottom: 1px solid var(--line-soft); }
 .dept-collapse :deep(.el-collapse-item__content) { padding: 6px 18px 16px; }
-.dept-collapse :deep(.el-collapse-item__arrow) { color: var(--faint); }
+.dept-collapse :deep(.el-collapse-item__arrow) { color: var(--faint); font-size: 14px; flex: none; }
 
 @media (max-width: 1100px) {
   .hero3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

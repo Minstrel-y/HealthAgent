@@ -28,8 +28,8 @@
         </el-table-column>
         <el-table-column label="AI 解读" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.has_report ? 'success' : 'info'" size="small">
-              {{ row.has_report ? '已生成' : '未生成' }}
+            <el-tag :type="row.has_report ? (row.report_source === 'local_rules' ? 'warning' : 'success') : 'info'" size="small">
+              {{ row.has_report ? (row.report_source === 'local_rules' ? '本地规则' : '已生成') : '未生成' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -37,8 +37,8 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="toggle(row.id)">详情</el-button>
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button v-if="!row.has_report" link type="success" size="small" :loading="genId === row.id"
-                       @click="gen(row)">生成解读</el-button>
+            <el-button v-if="!row.has_report || row.report_source === 'local_rules'" link type="success" size="small" :loading="genId === row.id"
+                       @click="gen(row)">{{ row.has_report ? '重试 AI' : '生成解读' }}</el-button>
             <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -69,7 +69,7 @@
         </template>
 
         <template v-if="row.detail.report">
-          <p style="margin-top:12px;"><b>AI 总结：</b></p>
+          <p style="margin-top:12px;"><b>{{ row.detail.report.source === 'local_rules' ? '本地规则解读' : 'AI 总结' }}：</b></p>
           <div style="line-height:1.8;">{{ row.detail.report.summary }}</div>
           <ul style="margin:8px 0 0 18px;padding:0;">
             <li v-for="(d, i) in row.detail.report.departments || []" :key="i" style="line-height:1.8;">
@@ -196,18 +196,22 @@ const toggle = async (id) => {
     expanded.value.splice(i, 1)
     return
   }
-  if (!details.value[id]) details.value[id] = await api.getRecord(id)
-  expanded.value.push(id)
+  try {
+    if (!details.value[id]) details.value[id] = await api.getRecord(id)
+    expanded.value.push(id)
+  } catch { /* 接口拦截器已提示错误 */ }
 }
 
 const gen = async (row) => {
   genId.value = row.id
   try {
-    await api.genReport(row.id)
-    ElMessage.success('解读生成完成')
+    const result = await api.genReport(row.id)
+    if (result.report_error) ElMessage.warning(result.report_error)
+    else ElMessage.success('AI 解读生成完成')
     details.value[row.id] = await api.getRecord(row.id)
     await load()
-  } finally {
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally {
     genId.value = null
   }
 }
@@ -271,14 +275,15 @@ const saveEdit = async () => {
   try {
     const res = await api.updateRecord(editingId.value, { metrics, check_type: editType.value, custom_metrics })
     if (res.report_error) {
-      ElMessage.warning(`指标已保存，但 AI 解读重新生成失败（${res.report_error}），可稍后点「生成解读」`)
+      ElMessage.warning(`指标已保存；${res.report_error}`)
     } else {
       ElMessage.success('已保存并重新解读')
     }
     editVisible.value = false
     details.value[editingId.value] = await api.getRecord(editingId.value)
     await load()
-  } finally {
+  } catch { /* 接口拦截器已提示错误，保留编辑内容供重试 */ }
+  finally {
     savingEdit.value = false
   }
 }

@@ -4,9 +4,10 @@ import hmac
 import json
 import secrets
 import sqlite3
+import time
 from datetime import datetime
 
-from config import DB_PATH
+from config import DB_PATH, JWT_SECRET
 
 
 def get_conn():
@@ -53,6 +54,8 @@ def init_db():
     _add_column_if_missing(conn, "users", "birthday", "TEXT")
     _add_column_if_missing(conn, "users", "font_scale", "REAL")
     _add_column_if_missing(conn, "users", "wechat_openid", "TEXT")
+    _add_column_if_missing(conn, "users", "phone", "TEXT")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL")
     # RBAC：旧账号默认普通用户；不会清空任何现有数据
     _add_column_if_missing(conn, "users", "role", "TEXT NOT NULL DEFAULT 'user'")
     conn.execute("""
@@ -87,6 +90,15 @@ def init_db():
             username   TEXT,
             openid     TEXT,
             created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS phone_codes (
+            phone TEXT PRIMARY KEY,
+            code_hash TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            sent_at INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0
         )
     """)
     conn.commit()
@@ -169,6 +181,86 @@ def create_user(username: str, password: str, openid: str = "", role: str = "use
         return True
     except sqlite3.IntegrityError:
         return False
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------ 手机验证码登录
+PHONE_CODE_TTL = 300
+PHONE_CODE_COOLDOWN = 60
+PHONE_CODE_MAX_ATTEMPTS = 5
+
+
+def _phone_code_hash(phone: str, code: str) -> str:
+    return hmac.new(JWT_SECRET.encode(), f"{phone}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def issue_phone_code(phone: str) -> tuple[str | None, int]:
+    """返回本地演示验证码；冷却期内返回剩余秒数。"""
+    now = int(time.time())
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT sent_at FROM phone_codes WHERE phone = ?", (phone,)).fetchone()
+        if row and now - row["sent_at"] < PHONE_CODE_COOLDOWN:
+            conn.commit()
+            return None, PHONE_CODE_COOLDOWN - (now - row["sent_at"])
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        conn.execute("""
+            INSERT INTO phone_codes (phone, code_hash, expires_at, sent_at, attempts)
+            VALUES (?, ?, ?, ?, 0)
+            ON CONFLICT(phone) DO UPDATE SET code_hash=excluded.code_hash,
+                expires_at=excluded.expires_at, sent_at=excluded.sent_at, attempts=0
+        """, (phone, _phone_code_hash(phone, code), now + PHONE_CODE_TTL, now))
+        conn.commit()
+        return code, 0
+    finally:
+        conn.close()
+
+
+def consume_phone_code(phone: str, code: str) -> bool:
+    """验证码限次且只使用一次；验证和删除在同一事务中完成。"""
+    now = int(time.time())
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT code_hash, expires_at, attempts FROM phone_codes WHERE phone = ?", (phone,)).fetchone()
+        if not row:
+            conn.commit()
+            return False
+        if row["expires_at"] <= now or row["attempts"] >= PHONE_CODE_MAX_ATTEMPTS:
+            conn.execute("DELETE FROM phone_codes WHERE phone = ?", (phone,))
+            conn.commit()
+            return False
+        if not hmac.compare_digest(row["code_hash"], _phone_code_hash(phone, code)):
+            conn.execute("UPDATE phone_codes SET attempts = attempts + 1 WHERE phone = ?", (phone,))
+            conn.commit()
+            return False
+        conn.execute("DELETE FROM phone_codes WHERE phone = ?", (phone,))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def ensure_phone_user(phone: str) -> str:
+    """同一手机号固定映射到一个普通用户，不与旧用户名账号混用。"""
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT username FROM users WHERE phone = ?", (phone,)).fetchone()
+        if row:
+            conn.commit()
+            return row["username"]
+        username = "phone_" + secrets.token_hex(8)
+        salt = secrets.token_hex(16)
+        conn.execute("""
+            INSERT INTO users (username, pwd_hash, salt, created_at, phone, nickname, role)
+            VALUES (?, ?, ?, ?, ?, ?, 'user')
+        """, (username, hash_password(secrets.token_urlsafe(32), salt), salt,
+              datetime.now().strftime("%Y-%m-%d %H:%M:%S"), phone, "手机用户" + phone[-4:]))
+        conn.commit()
+        return username
     finally:
         conn.close()
 

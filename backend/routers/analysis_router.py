@@ -18,8 +18,8 @@ def trend_analysis(username: str = Depends(current_user)):
     try:
         data = llm.trend_summary(build_history_text(records, max_records=8))
         return {"data": data}
-    except Exception as e:
-        raise HTTPException(500, f"趋势分析生成失败：{e}")
+    except llm.LLMError:
+        raise HTTPException(503, "AI 服务暂不可用，请稍后重试")
 
 
 @router.post("/chat")
@@ -37,8 +37,8 @@ def chat(body: QuestionIn, username: str = Depends(current_user)):
     try:
         answer = llm.ask_question(body.question, context, build_history_text(records))
         return {"answer": answer}
-    except Exception as e:
-        raise HTTPException(500, f"问答失败：{e}")
+    except llm.LLMError:
+        raise HTTPException(503, "AI 服务暂不可用，请稍后重试")
 
 
 import json  # noqa: E402  放在这里因为仅本函数使用

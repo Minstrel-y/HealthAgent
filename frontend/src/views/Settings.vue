@@ -12,8 +12,8 @@
 
         <div class="avatar-block">
           <div class="avatar-preview">
-            <img v-if="form.avatar" :src="form.avatar" alt="头像" />
-            <span v-else>{{ initial }}</span>
+            <img v-if="form.avatar?.startsWith('/uploads')" :src="form.avatar" alt="头像" />
+            <span v-else>{{ form.avatar || initial }}</span>
           </div>
           <div style="flex:1;min-width:0;">
             <el-button size="small" :loading="uploading" @click="pickFile">上传图片</el-button>
@@ -64,7 +64,7 @@
             <div class="pv-text">
               收缩压 138 mmHg 属于临界范围，建议控制盐分摄入并保持规律有氧运动。
             </div>
-            <el-button size="small" style="margin-top:10px;">示例按钮</el-button>
+            <el-button size="small" style="margin-top:10px;" disabled>示例按钮</el-button>
           </div>
           <el-button text size="small" @click="resetScale">恢复默认 100%</el-button>
         </div>
@@ -124,23 +124,29 @@ const load = async () => {
     form.value = p
     fontScale.value = Math.round((p.font_scale || 1) * 100)
     applyScale(fontScale.value)
+  } catch {
+    // 接口拦截器已提示错误。
   } finally {
     loading.value = false
   }
 }
 
 const save = async () => {
+  if (saving.value) return
   saving.value = true
   try {
-    await auth.updateProfile({
+    const updated = await auth.updateProfile({
       nickname: form.value.nickname,
       avatar: form.value.avatar,
       sex: form.value.sex,
       birthday: form.value.birthday,
       font_scale: fontScale.value / 100
     })
+    form.value = updated
     localStorage.setItem('ha_font_scale', String(fontScale.value / 100))
     ElMessage.success('设置已保存')
+  } catch {
+    // 接口拦截器已提示错误，保留表单供用户重试。
   } finally {
     saving.value = false
   }
@@ -153,6 +159,7 @@ const onFile = async (e) => {
   if (!file) return
   if (file.size > 3 * 1024 * 1024) {
     ElMessage.warning('图片不能超过 3MB')
+    e.target.value = ''
     return
   }
   uploading.value = true
@@ -182,6 +189,10 @@ const resetScale = () => {
 const logout = () => {
   localStorage.removeItem('ha_token')
   localStorage.removeItem('ha_user')
+  localStorage.removeItem('ha_role')
+  localStorage.removeItem('ha_font_scale')
+  form.value.font_scale = 1
+  applyScale(100)
   router.replace('/login')
 }
 

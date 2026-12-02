@@ -1,17 +1,18 @@
 /**
  * 人体交互入口采用「身体系统」而非「一个指标一个点」。
- * x/y 是相对于 body_render.png 实际可见图片的百分比（非外层容器）。
+ * x/y 是相对于 body_render.png 整张图片的百分比（非外层容器）。
+ * 按 1024 × 1536 底图校准：颈部约 y=18，心脏约 y=28，上腹部约 y=36。
  * 只关联已经确切登记的指标键，未知自定义项不猜测所属器官。
  */
 export const BODY_SYSTEMS = Object.freeze([
-  { key: 'thyroid', label: '甲状腺', area: '颈部', x: 49.5, y: 20.5, hint: '甲状腺相关检验' },
-  { key: 'cardio', label: '心血管', area: '胸部', x: 50.5, y: 30.0, hint: '血压与心肌相关检查；LDH 非心肌特异性，点位只是导航入口' },
-  { key: 'blood', label: '血液 / 造血', area: '胸骨示意区', x: 42.5, y: 31.5, hint: '血常规为全身循环血液检查，光点仅是导航入口' },
-  { key: 'lipid', label: '血脂代谢', area: '胸部示意区', x: 58.0, y: 34.2, hint: '血脂属于全身代谢指标，并不代表局部器官状态' },
-  { key: 'liver', label: '肝脏', area: '上腹部', x: 43.0, y: 41.5, hint: '肝功能相关检验' },
-  { key: 'pancreas', label: '糖代谢', area: '上腹部示意区', x: 51.0, y: 43.0, hint: '血糖相关指标不等同于胰腺结构或功能诊断' },
-  { key: 'kidney', label: '肾脏 / 肾功能', area: '腰腹部', x: 57.0, y: 47.3, hint: '左右肾共用一个肾功能入口，无法由常规血检区分左右肾' },
-  { key: 'body', label: '体格指标', area: '整体示意区', x: 49.5, y: 58.0, hint: 'BMI 为全身体格指标' }
+  { key: 'thyroid', label: '甲状腺', area: '颈部', x: 50.0, y: 18.3, hint: '甲状腺相关检验' },
+  { key: 'cardio', label: '心血管', area: '心脏示意区', x: 52.3, y: 28.0, hint: '血压与心肌相关检查；LDH 非心肌特异性，点位只是导航入口' },
+  { key: 'blood', label: '血液 / 造血', area: '胸骨示意区', x: 46.0, y: 24.5, hint: '血常规为全身循环血液检查，光点仅是导航入口' },
+  { key: 'lipid', label: '血脂代谢', area: '胸部示意区', x: 59.0, y: 29.5, hint: '血脂属于全身代谢指标，并不代表局部器官状态' },
+  { key: 'liver', label: '肝脏', area: '右上腹部', x: 43.5, y: 36.0, hint: '肝功能相关检验' },
+  { key: 'pancreas', label: '糖代谢', area: '上腹部示意区', x: 52.0, y: 38.5, hint: '血糖相关指标不等同于胰腺结构或功能诊断' },
+  { key: 'kidney', label: '肾脏 / 肾功能', area: '腰腹部示意区', x: 59.0, y: 42.0, hint: '左右肾共用一个肾功能入口，无法由常规血检区分左右肾' },
+  { key: 'body', label: '体格指标', area: '腰腹部示意区', x: 49.5, y: 46.5, hint: 'BMI 为全身体格指标' }
 ])
 
 const METRIC_SYSTEM = {

@@ -1,21 +1,17 @@
 from datetime import datetime
+import logging
+import re
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import RedirectResponse
 
 import db
 from auth import create_token, current_user
-from config import (
-    AVATAR_DIR,
-    WECHAT_APPID,
-    WECHAT_ENABLED,
-    WECHAT_REDIRECT_URI,
-    WECHAT_SECRET,
-)
-from schemas import LoginIn, ProfileIn, RegisterIn, TokenOut, WechatConfirmIn
+from config import AVATAR_DIR
+from schemas import LoginIn, PhoneCodeRequest, PhoneLoginIn, ProfileIn, RegisterIn, TokenOut
 from rbac import validate_registration_role, verify_login_role
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+logger = logging.getLogger("uvicorn.error")
 
 AVATAR_MAX_BYTES = 3 * 1024 * 1024  # 头像最多 3MB
 ALLOWED_IMG = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
@@ -39,6 +35,33 @@ def login(body: LoginIn):
         raise HTTPException(401, "账号或密码错误")
     verified_role = verify_login_role(username, body.role)
     return TokenOut(access_token=create_token(username), username=username, role=verified_role)
+
+
+def _valid_phone(phone: str) -> bool:
+    return bool(re.fullmatch(r"1[3-9]\d{9}", phone or ""))
+
+
+@router.post("/phone/send-code")
+def send_phone_code(body: PhoneCodeRequest):
+    """本地演示：验证码只打印到后端终端，不调用短信服务。"""
+    if not _valid_phone(body.phone):
+        raise HTTPException(400, "请输入有效的 11 位手机号")
+    code, retry_after = db.issue_phone_code(body.phone)
+    if not code:
+        raise HTTPException(429, f"发送过于频繁，请 {retry_after} 秒后重试")
+    masked = body.phone[:3] + "****" + body.phone[-4:]
+    logger.warning("[本地短信验证码] 手机号 %s，验证码 %s，5 分钟内有效", masked, code)
+    return {"expires_in": db.PHONE_CODE_TTL, "retry_after": db.PHONE_CODE_COOLDOWN}
+
+
+@router.post("/phone/login", response_model=TokenOut)
+def phone_login(body: PhoneLoginIn):
+    if not _valid_phone(body.phone) or not re.fullmatch(r"\d{6}", body.code or ""):
+        raise HTTPException(400, "请输入有效的手机号和 6 位验证码")
+    if not db.consume_phone_code(body.phone, body.code):
+        raise HTTPException(401, "验证码错误或已过期，请重新获取")
+    username = db.ensure_phone_user(body.phone)
+    return TokenOut(access_token=create_token(username), username=username, role="user")
 
 
 @router.get("/me")
@@ -80,105 +103,3 @@ async def upload_avatar(file: UploadFile = File(...), username: str = Depends(cu
     url = f"/uploads/avatars/{name}"
     db.update_profile(username, {"avatar": url})
     return {"avatar": url}
-
-
-# --------------------------------------------------------------- 微信登录
-@router.get("/wechat/qr")
-def wechat_qr():
-    """返回二维码内容与票据。
-
-    真实模式（已配置微信开放平台密钥）：返回 OAuth 授权页地址，扫码后微信
-    重定向到回调接口，由回调写入 openid 并签发 token；
-    演示模式：返回一个本地确认地址（或用 /wechat/mock-scan 直接确认），
-    前端交互完全一致。
-    """
-    ticket = db.create_wechat_session()
-    if WECHAT_ENABLED:
-        from urllib.parse import quote
-        url = (
-            "https://open.weixin.qq.com/connect/qrconnect"
-            f"?appid={WECHAT_APPID}"
-            f"&redirect_uri={quote(WECHAT_REDIRECT_URI, safe='')}"
-            "&response_type=code&scope=snsapi_login"
-            f"&state={ticket}#wechat_redirect"
-        )
-        return {"mode": "wechat", "ticket": ticket, "url": url}
-    # 演示模式：二维码内容是本地确认链接（手机扫码后打开浏览器确认，或直接点「模拟确认」）
-    return {
-        "mode": "demo",
-        "ticket": ticket,
-        "url": f"/wechat-mock?ticket={ticket}",
-        "hint": "未配置微信开放平台密钥，当前为演示模式：扫码或点击「模拟扫码」即可完成登录",
-    }
-
-
-@router.get("/wechat/poll")
-def wechat_poll(ticket: str):
-    """前端轮询票据状态：pending -> confirmed / expired。"""
-    s = db.get_wechat_session(ticket)
-    if not s:
-        raise HTTPException(404, "二维码不存在")
-    if s["status"] != "confirmed":
-        return {"status": s["status"]}
-    return {
-        "status": "confirmed",
-        "access_token": create_token(s["username"]),
-        "token_type": "bearer",
-        "username": s["username"],
-        "role": db.get_profile(s["username"])["role"],
-    }
-
-
-@router.post("/wechat/confirm", response_model=TokenOut)
-def wechat_confirm(body: WechatConfirmIn):
-    """确认扫码：真实模式由回调携带 openid 调用；演示模式直接用票据换取身份。"""
-    s = db.get_wechat_session(body.ticket)
-    if not s or s["status"] != "pending":
-        raise HTTPException(400, "二维码已失效，请刷新重试")
-
-    if body.openid:
-        username = db.ensure_openid_user(body.openid, body.nickname or "", body.avatar or "")
-    else:
-        # 演示模式：为该票据生成一个演示身份（同一票据内保持一致）
-        username = "wx_demo_" + str(abs(hash(body.ticket)) % 100000)
-        if not db.get_user_row(username):
-            db.create_user(username, "wechat-demo-" + body.ticket[-8:])
-            db.update_profile(username, {"nickname": "微信用户", "avatar": ""})
-    if not username:
-        raise HTTPException(500, "登录失败，请重试")
-    db.confirm_wechat_session(body.ticket, username, body.openid or "")
-    return TokenOut(access_token=create_token(username), username=username, role="user")
-
-
-@router.get("/wechat/callback")
-def wechat_callback(code: str = "", state: str = ""):
-    """微信开放平台回调：用 code 换取 access_token，拿到 openid 后完成登录。"""
-    if not WECHAT_ENABLED:
-        raise HTTPException(400, "未启用真实微信登录")
-    if not code or not state:
-        raise HTTPException(400, "缺少授权参数")
-
-    import httpx
-    try:
-        r = httpx.get(
-            "https://api.weixin.qq.com/sns/oauth2/access_token",
-            params={
-                "appid": WECHAT_APPID,
-                "secret": WECHAT_SECRET,
-                "code": code,
-                "grant_type": "authorization_code",
-            },
-            timeout=10,
-        )
-        info = r.json()
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"微信授权失败：{e}")
-
-    openid = info.get("openid")
-    if not openid:
-        raise HTTPException(400, f"微信授权失败：{info.get('errmsg', '未知错误')}")
-
-    username = db.ensure_openid_user(openid)
-    db.confirm_wechat_session(state, username, openid)
-    # 回调发生在浏览器端，跳回前端由轮询拿 token
-    return RedirectResponse(url="/login?wx=" + state)

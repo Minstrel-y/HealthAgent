@@ -64,10 +64,10 @@ import LingbaoAI from '@/components/LingbaoAI.vue'
 
 const route = useRoute()
 const router = useRouter()
-// 灵宝对 user/doctor/admin 三类角色都显示，仅在登录页与微信演示页隐藏；
+// 灵宝对 user/doctor/admin 三类角色都显示，仅在登录页隐藏；
 // 聊天内容按账号隔离（useChatSession 以 ha_user 为 key 落 localStorage），互不串台。
 const showLingbao = computed(() => !publicPage.value)
-const publicPage = computed(() => ['/login', '/wechat-mock'].includes(route.path))
+const publicPage = computed(() => route.path === '/login')
 const profile = ref({ avatar: '', nickname: '', font_scale: 1, role: 'user' })
 const username = computed(() => profile.value.username || localStorage.getItem('ha_user') || '')
 const initial = computed(() => (profile.value.nickname || username.value || 'U').slice(0, 1).toUpperCase())
@@ -129,11 +129,12 @@ const logout = () => {
   localStorage.removeItem('ha_user')
   localStorage.removeItem('ha_font_scale')
   localStorage.removeItem('ha_role')
+  applyFont(1)
   router.replace('/login')
 }
 
 onMounted(loadProfile)
-watch(() => route.path, (path) => { if (!['/login', '/wechat-mock'].includes(path)) loadProfile() })
+watch(() => route.path, (path) => { if (path !== '/login') loadProfile() })
 </script>
 
 <style scoped>

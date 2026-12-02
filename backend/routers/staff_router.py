@@ -10,6 +10,7 @@ from typing import Literal
 
 import db
 import rules
+import report_service
 from rbac import Actor, current_actor, require_roles
 from schemas import DiagnosisIn, RecordIn, RecordUpdateIn
 from routers.records_router import attach_metadata, clean_custom_metrics, clean_metrics
@@ -139,13 +140,13 @@ def admin_remove_record(record_id: int, actor: Actor = Depends(require_roles("ad
 def admin_regen_report(record_id: int, actor: Actor = Depends(require_roles("admin"))):
     """手动触发再生成，避免管理员每次保存都阻塞等待模型。"""
     from parser import build_history_text
-    import llm
     record = _allowed_staff_record(record_id, actor)
-    report = llm.generate_report(record["parsed_data"],
-                                 build_history_text(db.get_records(record["username"])))
+    report, error = report_service.generate_report(
+        record["parsed_data"], build_history_text(db.get_records(record["username"])))
     db.update_report(record_id, report)
-    db.audit_events(actor.username, "admin.generate_report", record["username"], record_id)
-    return {"report": report}
+    db.audit_events(actor.username, "admin.generate_report" if not error else "admin.generate_local_report",
+                    record["username"], record_id)
+    return {"report": report, "report_error": error}
 
 
 @admin.get("/audit-logs")

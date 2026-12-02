@@ -4,47 +4,31 @@
       <div class="login-title">康鉴智航</div>
       <div class="login-sub">健康干预 AI 智能体 · 登录</div>
 
-      <el-tabs v-model="tab" stretch @tab-change="onTabChange">
-        <!-- 账号密码：角色选择、登录与注册统一交给 RoleLoginPanel -->
+      <el-tabs v-model="tab" stretch>
         <el-tab-pane label="账号登录" name="account">
           <RoleLoginPanel />
         </el-tab-pane>
 
-        <!-- 微信扫码 -->
-        <el-tab-pane label="微信登录" name="wechat">
-          <div class="wx-area">
-            <div class="qr-box">
-              <img v-if="qrImg" :src="qrImg" class="qr-img" alt="微信登录二维码" />
-              <el-skeleton v-else animated style="width:160px;height:160px;" />
-
-              <div v-if="qrState === 'expired'" class="qr-mask" @click="refreshQr">
-                <span>二维码已过期</span>
-                <b>点击刷新</b>
+        <el-tab-pane label="手机号登录" name="phone">
+          <el-form class="phone-form" label-position="top" @submit.prevent="submitPhone">
+            <el-form-item label="手机号">
+              <el-input v-model.trim="phone" maxlength="11" inputmode="numeric"
+                        autocomplete="tel" placeholder="请输入 11 位手机号" />
+            </el-form-item>
+            <el-form-item label="验证码">
+              <div class="code-row">
+                <el-input v-model.trim="code" maxlength="6" inputmode="numeric"
+                          autocomplete="one-time-code" placeholder="输入后端终端显示的验证码" />
+                <el-button :disabled="secondsLeft > 0 || sending" :loading="sending" @click="sendCode">
+                  {{ secondsLeft ? `${secondsLeft}s 后重试` : '获取验证码' }}
+                </el-button>
               </div>
-              <div v-else-if="qrState === 'scanning'" class="qr-mask soft">
-                <span>扫码成功</span>
-                <b>正在确认…</b>
-              </div>
-            </div>
-
-            <div class="wx-tip">
-              <template v-if="qrMode === 'wechat'">
-                请使用<b> 微信 App </b>扫描二维码登录
-              </template>
-              <template v-else>
-                演示模式：同一 WiFi 下用手机扫二维码会打开确认页；<br />
-                在电脑上可直接点下方按钮完成登录
-              </template>
-            </div>
-
-            <el-button size="small" @click="mockScan" :loading="confirming">模拟扫码确认</el-button>
-            <el-button size="small" text @click="refreshQr">刷新二维码</el-button>
-
-            <p class="faint" style="margin-top:10px;">
-              真实微信登录需配置微信开放平台密钥（企业认证 + 备案域名），<br />
-              未配置时自动切换到演示模式，交互流程完全一致。
-            </p>
-          </div>
+            </el-form-item>
+            <p class="phone-hint">本地演示阶段不发送短信。点击获取后，请在运行后端的终端查看 6 位验证码，有效期 5 分钟。</p>
+            <el-button type="primary" native-type="submit" class="phone-submit" :loading="loggingIn">
+              手机号登录
+            </el-button>
+          </el-form>
         </el-tab-pane>
       </el-tabs>
 
@@ -56,114 +40,78 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { resetRoleCache } from '@/router'
-import QRCode from 'qrcode'
 import { auth } from '@/api'
 import { ElMessage } from 'element-plus'
 import RoleLoginPanel from '@/components/RoleLoginPanel.vue'
 
 const router = useRouter()
 const tab = ref('account')
+const phone = ref('')
+const code = ref('')
+const sending = ref(false)
+const loggingIn = ref(false)
+const secondsLeft = ref(0)
+let countdown = null
 
-// ---- 二维码状态 ----
-const qrImg = ref('')
-const qrMode = ref('')
-const qrState = ref('pending')
-const qrTicket = ref('')
-const confirming = ref(false)
-let timer = null
+watch(phone, () => { code.value = '' })
 
-// ------------------------------------------------------------ 微信扫码
-const stopPoll = () => {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
-}
-
-const refreshQr = async () => {
-  stopPoll()
-  qrImg.value = ''
-  qrState.value = 'pending'
-  try {
-    const res = await auth.wechatQr()
-    qrMode.value = res.mode
-    qrTicket.value = res.ticket
-    // 二维码内容：演示模式拼成本地确认页地址，真实模式直接用微信授权页
-    const content = res.url.startsWith('http')
-      ? res.url
-      : `${location.origin}${res.url}`
-    qrImg.value = await QRCode.toDataURL(content, {
-      width: 190,
-      margin: 1,
-      color: { dark: '#0e7490', light: '#ffffff' }
-    })
-    startPoll()
-  } catch {
-    ElMessage.error('二维码获取失败，请检查后端服务')
-  }
-}
-
-const mockScan = async () => {
-  confirming.value = true
-  try {
-    await auth.wechatConfirm(qrTicket.value)
-    qrState.value = 'scanning'
-  } catch {
-    ElMessage.error('确认失败，请刷新二维码后重试')
-  } finally {
-    confirming.value = false
-  }
-}
-
-const startPoll = () => {
-  stopPoll()
-  timer = setInterval(async () => {
-    if (!qrTicket.value) return
-    try {
-      const s = await auth.wechatPoll(qrTicket.value)
-      if (s.status === 'confirmed') {
-        stopPoll()
-        ElMessage.success('登录成功')
-        localStorage.setItem('ha_token', s.access_token)
-        localStorage.setItem('ha_user', s.username)
-        localStorage.setItem('ha_role', 'user')
-        resetRoleCache()
-        router.replace('/overview')
-      } else if (s.status === 'expired') {
-        stopPoll()
-        qrState.value = 'expired'
-      }
-    } catch {
-      /* 轮询失败静默重试 */
+const startCountdown = (seconds) => {
+  if (countdown) clearInterval(countdown)
+  secondsLeft.value = seconds
+  countdown = setInterval(() => {
+    secondsLeft.value -= 1
+    if (secondsLeft.value <= 0) {
+      clearInterval(countdown)
+      countdown = null
     }
-  }, 1800)
+  }, 1000)
 }
 
-const onTabChange = (name) => {
-  stopPoll()
-  if (name === 'wechat') refreshQr()
+const sendCode = async () => {
+  if (!/^1[3-9]\d{9}$/.test(phone.value)) {
+    ElMessage.warning('请输入有效的 11 位手机号')
+    return
+  }
+  if (sending.value || secondsLeft.value > 0) return
+  sending.value = true
+  try {
+    const result = await auth.sendPhoneCode(phone.value)
+    startCountdown(result.retry_after || 60)
+    ElMessage.success('验证码已输出到后端终端')
+  } catch { /* 全局 API 拦截器已提示错误 */ }
+  finally { sending.value = false }
 }
 
-onBeforeUnmount(stopPoll)
+const submitPhone = async () => {
+  if (!/^1[3-9]\d{9}$/.test(phone.value) || !/^\d{6}$/.test(code.value)) {
+    ElMessage.warning('请填写有效的手机号和 6 位验证码')
+    return
+  }
+  if (loggingIn.value) return
+  loggingIn.value = true
+  try {
+    const result = await auth.phoneLogin(phone.value, code.value)
+    localStorage.setItem('ha_token', result.access_token)
+    localStorage.setItem('ha_user', result.username)
+    localStorage.setItem('ha_role', result.role)
+    resetRoleCache()
+    ElMessage.success('登录成功')
+    await router.replace('/overview')
+  } catch { /* 全局 API 拦截器已提示错误 */ }
+  finally { loggingIn.value = false }
+}
+
+onBeforeUnmount(() => { if (countdown) clearInterval(countdown) })
 </script>
 
 <style scoped>
-.wx-area { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 6px 0 2px; }
-
-.qr-box { position: relative; width: 210px; height: 210px; display: grid; place-items: center;
-          background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--sh-xs); }
-.qr-img { width: 190px; height: 190px; display: block; }
-.qr-mask {
-  position: absolute; inset: 0; display: flex; flex-direction: column; gap: 4px;
-  align-items: center; justify-content: center; cursor: pointer;
-  background: rgba(255, 255, 255, .94); color: var(--ink); font-size: 13px; border-radius: var(--r-lg);
-}
-.qr-mask b { color: var(--brand); font-size: 14px; }
-.qr-mask.soft { background: rgba(255, 255, 255, .82); }
-
-.wx-tip { font-size: 12.5px; color: var(--sub); text-align: center; line-height: 1.7; }
-.wx-tip b { color: var(--ok); }
+.phone-form { padding-top: 14px; }
+.code-row { display: flex; gap: 8px; width: 100%; }
+.code-row .el-input { flex: 1; min-width: 0; }
+.code-row .el-button { flex: none; min-width: 112px; }
+.phone-hint { margin: 4px 0 16px; color: var(--sub); font-size: 12px; line-height: 1.65; }
+.phone-submit { width: 100%; }
 </style>

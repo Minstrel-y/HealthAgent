@@ -255,9 +255,13 @@ const submit = async () => {
     if (custom === null) { ElMessage.warning('请核对识别出来的自定义指标'); return }
     manual = collectMetrics()
     const metrics = { ...recognized, ...manual }
+    if (!Object.keys(metrics).some(k => !['sex', 'age'].includes(k)) && !custom.length && !extraText.value.trim()) {
+      ElMessage.warning('未识别到检查数值，请核对文件或手动填写至少一项指标')
+      return
+    }
     const result = await api.createRecord({ raw_text: rawText.value.trim(), extra_text: extraText.value,
       metrics, check_type: checkType.value, lab_system: labSystem.value || null, custom_metrics: custom })
-    if (result.report_error) ElMessage.warning('指标已保存，AI 解读暂不可用，可在总览页重试')
+    if (result.report_error) ElMessage.warning(`指标已保存；${result.report_error}`)
     else ElMessage.success('报告生成完成')
     router.replace('/overview')
   } catch { /* 全局 API 拦截器会报告接口错误 */ }

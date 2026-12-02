@@ -20,21 +20,21 @@ HealthAgent/
 ├── docs/                     截图与测试产物
 ├── backend/
 │   ├── main.py               FastAPI 入口（同时托管前端构建产物）
-│   ├── config.py             配置：密钥、模型候选、路径、微信登录
-│   ├── db.py                 SQLite 数据层（用户 / 记录 / 微信会话）
+│   ├── config.py             配置：密钥、模型候选、路径
+│   ├── db.py                 SQLite 数据层（用户 / 记录 / 手机验证码）
 │   ├── auth.py               JWT 签发与校验
 │   ├── schemas.py            Pydantic 请求 / 响应模型
 │   ├── refs.py               参考区间 + 健康得分（本地算）
 │   ├── rules.py              诱因 / 关联疾病规则库（本地算）
 │   ├── parser.py             体检文本本地解析（降级用）
-│   ├── llm.py                大模型层（所有 DashScope 调用集中在此）
+│   ├── llm.py                大模型层（DeepSeek / DashScope 调用）
 │   ├── routers/
-│   │   ├── auth_router.py        注册 / 登录 / 微信扫码 / 个人资料 / 头像
+│   │   ├── auth_router.py        注册 / 登录 / 手机验证码 / 个人资料 / 头像
 │   │   ├── records_router.py     解析 / 记录读写 / 总览 / 趋势
 │   │   ├── analysis_router.py    趋势三段分析 / 健康问答
 │   │   └── insight_router.py     规则库查询 / 诱因推断
 │   ├── requirements.txt
-│   ├── .env                 DASHSCOPE_API_KEY / JWT_SECRET（勿提交）
+│   ├── .env                 DEEPSEEK_API_KEY / JWT_SECRET（勿提交）
 │   ├── health.db            SQLite 数据库（运行后自动生成）
 │   └── uploads/avatars/     用户头像（通过 /uploads 访问）
 └── frontend/
@@ -53,8 +53,7 @@ HealthAgent/
         │   ├── ChatBox.vue         AI 问答对话组件
         │   └── InsightPanel.vue    诱因 / 关联疾病分析面板
         └── views/
-            ├── Login.vue           登录（账号密码 + 微信扫码）
-            ├── WechatMock.vue      微信演示模式扫码确认页
+            ├── Login.vue           登录（账号密码 + 手机验证码）
             ├── Overview.vue        报告总览（人体图 + 指标 + AI 报告）
             ├── Entry.vue           录入体检（上传 / 粘贴 / 手动）
             ├── Trend.vue           指标趋势 + 三段分析
@@ -108,9 +107,12 @@ uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 `backend/.env` 需配置：
 
 ```env
-DASHSCOPE_API_KEY = "你的阿里云百炼 Key"
+AI_PROVIDER = "deepseek"
+DEEPSEEK_API_KEY = "你的 DeepSeek API Key"
 JWT_SECRET = "随便一串随机字符串"
 ```
+
+文字生成与图片识别均使用 DeepSeek `deepseek-flash`。如需恢复原有百炼接入，可将 `AI_PROVIDER` 设为 `dashscope` 并配置 `DASHSCOPE_API_KEY`。
 
 ### 手动启动前端（开发模式）
 
@@ -131,21 +133,9 @@ cd ../backend && uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}
 
 构建产物存在时 FastAPI 直接托管 SPA，`http://<地址>/` 即完整应用，不再需要 Vite（首页强制 `no-store` 禁止缓存）。
 
-## 微信扫码登录
+## 手机号验证码登录
 
-默认运行在**演示模式**：未配置微信开放平台密钥时，扫码后打开本地确认页（或直接点「模拟扫码」）即可完成登录，交互与真实模式一致。
-
-接入真实微信扫码需在 `backend/.env` 补充（需微信开放平台「网站应用」企业资质）：
-
-```env
-WECHAT_APPID = "..."
-WECHAT_SECRET = "..."
-WECHAT_REDIRECT_URI = "..."      # 需与开放平台回调域名白名单一致
-WECHAT_DEMO = ""                 # 填 1 强制演示模式
-PUBLIC_BASE_URL = "http://127.0.0.1:8124"
-```
-
-流程：`GET /auth/wechat/qr` 出二维码 → 前端 `GET /auth/wechat/poll` 轮询票据 → 扫码后回调 `GET /auth/wechat/callback` 换 openid 建号 → 前端拿到 token。
+手机号登录当前为本地演示：点击“获取验证码”后，验证码只输出到运行后端的终端，不调用短信平台。验证码 5 分钟有效，60 秒内不能重复发送；验证成功后首次创建普通用户账号。
 
 ## 接口一览
 
@@ -155,14 +145,12 @@ PUBLIC_BASE_URL = "http://127.0.0.1:8124"
 |---|---|---|
 | POST | `/auth/register` | 注册并返回 token |
 | POST | `/auth/login` | 登录并返回 token |
+| POST | `/auth/phone/send-code` | 生成验证码并输出到后端终端 |
+| POST | `/auth/phone/login` | 验证手机号与验证码并返回 token |
 | GET | `/auth/me` | 当前用户（含资料） |
 | GET | `/auth/profile` | 个人资料 |
 | PUT | `/auth/profile` | 更新资料（昵称 / 性别 / 生日 / 字号） |
 | POST | `/auth/avatar` | 上传头像（≤3MB 图片） |
-| GET | `/auth/wechat/qr` | 微信扫码二维码 + 票据 |
-| GET | `/auth/wechat/poll` | 轮询扫码状态，确认后返回 token |
-| POST | `/auth/wechat/confirm` | 确认扫码（演示 / 回调） |
-| GET | `/auth/wechat/callback` | 微信开放平台回调 |
 
 ### 记录 / 解析 / 总览（`/api`）
 
@@ -204,6 +192,6 @@ PUBLIC_BASE_URL = "http://127.0.0.1:8124"
 | 后端启动报 `disk I/O error` | 数据库目录不可写 | 确认 `backend/` 有写权限 |
 | `npm run build` 报 `operation not permitted` | 本机安全策略拦截 esbuild 临时文件 | `vite.config.js` 已关 minify、`emptyOutDir: false` 兜底 |
 | 8000 端口被占用 | 已有服务 | `BACKEND_PORT=8123 ./start_dev.sh` |
-| 扫码登录停在演示模式 | 未配置微信开放平台密钥 | 见「微信扫码登录」小节 |
+| 手机登录收不到短信 | 当前为本地演示，尚未接入短信平台 | 在运行后端的终端查看验证码 |
 
 > ⚠️ 部署上线时 `.env` 会随包上传，公开前请确认 Key 已替换为专用子账号密钥。

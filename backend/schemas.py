@@ -14,6 +14,15 @@ class LoginIn(BaseModel):
     role: Literal["user", "doctor", "admin"] = "user"
 
 
+class PhoneCodeRequest(BaseModel):
+    phone: str
+
+
+class PhoneLoginIn(BaseModel):
+    phone: str
+    code: str
+
+
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -60,13 +69,6 @@ class ProfileIn(BaseModel):
     sex: str | None = None          # male / female / unknown
     birthday: str | None = None     # YYYY-MM-DD
     font_scale: float | None = None # 0.85 ~ 1.4
-
-
-class WechatConfirmIn(BaseModel):
-    ticket: str
-    openid: str | None = None
-    nickname: str | None = None
-    avatar: str | None = None
 
 
 class QuestionIn(BaseModel):

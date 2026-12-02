@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 import db
 import llm
+import report_service
 from auth import current_user
 from rbac import Actor, require_roles
 from parser import build_history_text, parse_health_text
@@ -119,7 +120,7 @@ def parse_text(payload: dict, username: str = Depends(current_user)):
 
 @router.post("/parse/file")
 async def parse_file(file: UploadFile = File(...), username: str = Depends(current_user)):
-    """上传图片 / PDF -> 指标。PDF 取前 2 页渲染成图后交给视觉模型。"""
+    """上传图片 / PDF -> 指标。文字型 PDF 本地提取，扫描件走视觉模型。"""
     name = (file.filename or "").lower()
     if not name.endswith((".pdf", ".png", ".jpg", ".jpeg")):
         raise HTTPException(400, "仅支持 PDF、PNG、JPG、JPEG 文件")
@@ -128,20 +129,30 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
         raise HTTPException(400, "文件为空或超过 15 MB")
     try:
         if name.endswith(".pdf"):
+            pdf_text = llm.pdf_to_text(data)
+            if pdf_text.strip():
+                local = clean_parsed_result(parse_health_text(pdf_text))
+                if any(key in local["metrics"] for key in METRIC_KEYS):
+                    return {**local, "source": "pdf_text_local"}
             metrics, custom = {}, []
             page_errors = []
-            for img in llm.pdf_to_png_bytes(data, max_pages=2):
+            images = llm.pdf_to_png_bytes(data, max_pages=2)
+            if not images:
+                raise HTTPException(422, "PDF 没有可识别的页面")
+            for img in images:
                 try:
                     parsed = clean_parsed_result(llm.ocr_image_base64(base64.b64encode(img).decode()))
                 except Exception as exc:
                     # 单页无内容或识别失败，不丢弃其他页已获得的结果。
-                    page_errors.append(str(exc))
+                    page_errors.append(exc)
                     continue
                 # 不再因为每页识别不足 6 项而丢弃结果：合并前两页的检查项。
                 for key, value in parsed["metrics"].items():
                     metrics.setdefault(key, value)
                 custom.extend(parsed["custom_metrics"])
-            if not metrics and not custom and page_errors:
+            if not any(key in metrics for key in METRIC_KEYS) and not custom:
+                if page_errors and all(isinstance(exc, llm.LLMError) for exc in page_errors):
+                    raise HTTPException(503, "图片识别服务暂不可用，请稍后重试或手动填写")
                 raise HTTPException(422, "报告前两页未能识别到数值项目，请尝试更清晰的图片")
             seen = set()
             unique_custom = []
@@ -153,11 +164,15 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
             return {"metrics": metrics, "custom_metrics": unique_custom, "source": "vision"}
         mime = "image/png" if name.endswith(".png") else "image/jpeg"
         parsed = clean_parsed_result(llm.ocr_image_base64(base64.b64encode(data).decode(), mime))
+        if not any(key in parsed["metrics"] for key in METRIC_KEYS) and not parsed["custom_metrics"]:
+            raise HTTPException(422, "图片中未识别到数值项目，请上传更清晰的报告")
         return {**parsed, "source": "vision"}
     except HTTPException:
         raise
+    except llm.LLMError:
+        raise HTTPException(503, "图片识别服务暂不可用，请稍后重试或手动填写")
     except Exception as e:
-        raise HTTPException(500, f"识别失败：{e}")
+        raise HTTPException(500, "图片处理失败，请检查文件后重试") from e
 
 
 # ---------------- 记录 ----------------
@@ -180,13 +195,9 @@ def create_record(body: RecordIn, username: str = Depends(current_user),
     record_id = db.insert_record(username, raw, stored)
     records = db.get_records(username)
 
-    report = None
-    error = None
-    try:
-        report = llm.generate_report(stored, build_history_text(records), extra_text=body.extra_text.strip())
-        db.update_report(record_id, report)
-    except Exception as e:
-        error = str(e)
+    report, error = report_service.generate_report(
+        stored, build_history_text(records), extra_text=body.extra_text.strip())
+    db.update_report(record_id, report)
 
     return {"record_id": record_id, "metrics": stored, "report": report, "report_error": error}
 
@@ -202,6 +213,7 @@ def list_records(username: str = Depends(current_user)):
         "score": score_or_none(r["parsed_data"]),
         "score_label": score_name(score_or_none(r["parsed_data"])),
         "has_report": r["report"] is not None,
+        "report_source": (r["report"] or {}).get("source", "ai"),
         "risk_level": (r["report"] or {}).get("risk_level"),
     } for r in records]
 
@@ -221,12 +233,10 @@ def gen_report(record_id: int, username: str = Depends(current_user),
     r = db.get_record(username, record_id)
     if not r:
         raise HTTPException(404, "记录不存在")
-    try:
-        report = llm.generate_report(r["parsed_data"], build_history_text(db.get_records(username)))
-        db.update_report(record_id, report)
-        return {"report": report}
-    except Exception as e:
-        raise HTTPException(500, f"生成失败：{e}")
+    report, error = report_service.generate_report(
+        r["parsed_data"], build_history_text(db.get_records(username)))
+    db.update_report(record_id, report)
+    return {"report": report, "report_error": error}
 
 
 @router.put("/records/{record_id}")
@@ -250,13 +260,9 @@ def update_record(record_id: int, body: RecordUpdateIn, username: str = Depends(
 
     # 指标变了，旧解读不再匹配：先清掉，成功则覆盖，失败则保持「未生成」供用户补生成
     db.update_report(record_id, None)
-    report = None
-    error = None
-    try:
-        report = llm.generate_report(stored, build_history_text(db.get_records(username)))
-        db.update_report(record_id, report)
-    except Exception as e:
-        error = str(e)
+    report, error = report_service.generate_report(
+        stored, build_history_text(db.get_records(username)))
+    db.update_report(record_id, report)
 
     return {"metrics": stored, "report": report, "report_error": error}
 

@@ -29,17 +29,15 @@ http.interceptors.response.use(
 export const auth = {
   register: (username, password, role = 'user') => http.post('/auth/register', { username, password, role }),
   login: (username, password, role = 'user') => http.post('/auth/login', { username, password, role }),
+  sendPhoneCode: (phone) => http.post('/auth/phone/send-code', { phone }),
+  phoneLogin: (phone, code) => http.post('/auth/phone/login', { phone, code }),
   profile: () => http.get('/auth/profile'),
   updateProfile: (patch) => http.put('/auth/profile', patch),
   uploadAvatar: (file) => {
     const fd = new FormData()
     fd.append('file', file)
     return http.post('/auth/avatar', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
-  },
-  // 微信扫码登录
-  wechatQr: () => http.get('/auth/wechat/qr'),
-  wechatPoll: (ticket) => http.get('/auth/wechat/poll', { params: { ticket } }),
-  wechatConfirm: (ticket) => http.post('/auth/wechat/confirm', { ticket })
+  }
 }
 
 export const api = {

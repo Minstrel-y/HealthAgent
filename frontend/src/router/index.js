@@ -7,7 +7,6 @@ import Trend from '@/views/Trend.vue'
 import History from '@/views/History.vue'
 import Chat from '@/views/Chat.vue'
 import Settings from '@/views/Settings.vue'
-import WechatMock from '@/views/WechatMock.vue'
 import StaffWorkspace from '@/views/StaffWorkspace.vue'
 
 export const homeForRole = (role) => role === 'admin' ? '/admin/dashboard' : role === 'doctor' ? '/doctor/dashboard' : '/overview'
@@ -21,7 +20,6 @@ const roleRoutes = (role, sections) => sections.map(([section, title]) => ({
 }))
 const routes = [
   { path: '/login', component: Login, meta: { public: true } },
-  { path: '/wechat-mock', component: WechatMock, meta: { public: true } },
   { path: '/', redirect: '/overview' },
   ...userRoutes,
   ...roleRoutes('doctor', [['dashboard','医生工作台'],['reports','体检报告'],['trends','健康趋势']]),

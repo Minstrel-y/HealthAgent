@@ -39,7 +39,8 @@
         </div>
         <div class="card">
           <div class="card-title">2️⃣ 综合影响</div>
-          <div v-if="!analysis" class="muted">生成中…</div>
+          <div v-if="analysisError" class="muted">{{ analysisError }}</div>
+          <div v-else-if="!analysis" class="muted">生成中…</div>
           <div v-else style="line-height:1.8;">{{ analysis.impact }}</div>
         </div>
       </div>
@@ -73,7 +74,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import * as echarts from 'echarts'
 import { api } from '@/api'
 
@@ -87,6 +88,10 @@ const scoreRef = ref(null)
 const chartRefs = {}
 let scoreChart = null
 const metricCharts = {}
+const resizeCharts = () => {
+  scoreChart?.resize()
+  Object.values(metricCharts).forEach((chart) => chart.resize())
+}
 
 // 标签也来自后端指标库：新增指标在趋势图上会显示中文名而不是原始 key
 const METRIC_LABEL = ref({
@@ -217,7 +222,7 @@ const loadAnalysis = async () => {
     const res = await api.trendAnalysis()
     analysis.value = res.data
   } catch (e) {
-    analysisError.value = '三段趋势分析暂不可用（通常是免费额度限流），可在问答页直接提问。'
+    analysisError.value = 'AI 趋势分析暂不可用；上方得分和下方指标走势图仍可查看。'
   }
 }
 
@@ -233,7 +238,8 @@ onMounted(async () => {
     const res = await api.trend()
     points.value = res.points || []
     series.value = res.series || {}
-  } finally {
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally {
     loading.value = false
   }
   if (!points.value.length) return
@@ -241,9 +247,11 @@ onMounted(async () => {
   drawScore()
   drawMetrics()
   loadAnalysis()
-  window.addEventListener('resize', () => {
-    scoreChart?.resize()
-    Object.values(metricCharts).forEach((c) => c.resize())
-  })
+  window.addEventListener('resize', resizeCharts)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeCharts)
+  scoreChart?.dispose()
+  Object.values(metricCharts).forEach((chart) => chart.dispose())
 })
 </script>

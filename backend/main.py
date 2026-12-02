@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import db
-from config import DASHSCOPE_API_KEY, FRONTEND_DIST, UPLOAD_DIR
+from config import AI_PROVIDER, DASHSCOPE_API_KEY, DEEPSEEK_API_KEY, FRONTEND_DIST, UPLOAD_DIR
 from routers.analysis_router import router as analysis_router
 from routers.auth_router import router as auth_router
 from routers.insight_router import router as insight_router
@@ -39,7 +39,7 @@ app.include_router(patient)
 def health():
     return {
         "status": "ok",
-        "api_key_configured": bool(DASHSCOPE_API_KEY),
+        "api_key_configured": bool(DEEPSEEK_API_KEY if AI_PROVIDER == "deepseek" else DASHSCOPE_API_KEY),
         "frontend_built": FRONTEND_DIST.exists(),
     }
 
