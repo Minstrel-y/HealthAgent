@@ -17,7 +17,10 @@ METRICS = {
     # --- 血糖 ---
     "fast_glucose": {"name": "空腹血糖",       "unit": "mmol/L", "low": 3.9,  "high": 6.09,  "warn_high": 6.99,
                       "reference_note": "空腹血糖升高用于筛查提示，糖尿病诊断需结合症状及复查结果。"},
-    "hba1c":        {"name": "糖化血红蛋白",    "unit": "%",      "low": None, "high": None, "requires_lab_range": True},
+    "hba1c":        {"name": "糖化血红蛋白",    "unit": "%",      "low": None, "high": None,
+                      "requires_lab_range": True,
+                      "screening_threshold": 6.5,
+                      "reference_note": "达到6.5%为糖尿病诊断标准之一；需标准化检测并结合症状、血糖及医生评估。无典型症状者需改日复查确认；低于该值也不能排除糖尿病。"},
     # --- 血脂 ---
     "tg":           {"name": "甘油三酯 TG",    "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True},
     "non_hdl":      {"name": "非高密度脂蛋白",  "unit": "mmol/L", "low": None, "high": None, "requires_lab_range": True,
@@ -32,7 +35,8 @@ METRICS = {
     "ggt":          {"name": "GGT 谷氨酰转肽酶", "unit": "U/L",  "low": None, "high": None, "requires_lab_range": True},
     "tbill":        {"name": "总胆红素 TBIL",  "unit": "μmol/L", "low": None, "high": None, "requires_lab_range": True},
     # --- 肾功能 ---
-    "uric_acid":    {"name": "尿酸",          "unit": "μmol/L", "low": None},
+    "uric_acid":    {"name": "尿酸",          "unit": "μmol/L", "low": None,
+                      "reference_note": "高尿酸血症界值为通常饮食状态下非同日两次空腹检测：男性>420、女性>360 μmol/L。需结合年龄、复测和医生评估，不凭单次体检结果诊断。"},
     "creatinine":   {"name": "肌酐",          "unit": "μmol/L", "low": None},
     "bun":          {"name": "尿素氮 BUN",     "unit": "mmol/L", "low": None,  "high": None, "requires_lab_range": True},
     # --- 血常规 ---
@@ -44,6 +48,12 @@ METRICS = {
 }
 
 REFERENCE_SOURCES = [
+    {"title": "国家卫健委 WS/T 461—2024《糖化血红蛋白检测指南》", "url": "https://www.nhc.gov.cn/cms-search/downFiles/916e3fa9db544fbcad10cc83f626bd40.pdf"},
+    {"title": "国家卫健委糖尿病诊断标准（含 HbA1c 条件）", "url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282/files/1732844468278_20318.pdf#page=64"},
+    {"title": "国家卫健委：高尿酸血症与痛风患者膳食指导 WS/T 560—2017", "url": "https://www.nhc.gov.cn/ewebeditor/uploadfile/2018/06/20180613135747350.pdf"},
+    {"title": "国家卫健委办公厅：高血压等慢性病营养和运动指导原则（2024年版）", "url": "https://app.www.gov.cn/govdata/gov/202407/02/516820/article.html"},
+    {"title": "国家卫健委：高尿酸血症与痛风患者膳食指导 WS/T 560—2017", "url": "https://www.nhc.gov.cn/ewebeditor/uploadfile/2018/06/20180613135747350.pdf"},
+    {"title": "国家卫健委：《中国居民膳食指南（2022）》相关官方解读", "url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282/files/1732844468193_68545.pdf"},
     {"title": "成人体重判定 WS/T 428—2013（含修改单）", "url": "https://wsbz.nhc.gov.cn/wsbzw/article/11/2025/12/409002819addda80019ae350bf2a0026.html"},
     {"title": "国家卫健委：中国成人高血压筛查与规范测量说明", "url": "https://en.nhc.gov.cn/2020-09/28/c_81774.htm"},
     {"title": "国家卫健委：中国成人糖尿病防治指南相关表格", "url": "https://www.nhc.gov.cn/wjw/c100175/202108/df1789a9ba174678b1979bc14117b58f/files/1645425839055_46009.pdf"},
@@ -105,7 +115,7 @@ TSH_SYSTEM_RANGES = {
 
 # 性别相关区间。性别或年龄等条件缺失时不作自动判读。
 SEX_RANGES = {
-    "uric_acid":  {"male": (208, 428), "female": (155, 357)},
+    "uric_acid":  {"male": (0, 420), "female": (0, 360)},
     "creatinine": {"male": (57, 97),   "female": (41, 73)},
     "hgb":        {"male": (130, 175), "female": (115, 150)},
     "ggt":        {"male": (10, 60),   "female": (7, 45)},
@@ -117,8 +127,7 @@ SEX_RANGES = {
     "rbc":        {"male": (4.3, 5.8), "female": (3.8, 5.1)},
 }
 # 全国统一且适用条件已知的判读项目；其余项目必须由检验报告提供参考区间。
-for _key in ("uric_acid", "creatinine", "ggt", "alt", "ast", "tbill", "pa", "hct", "rbc",
-             "tp", "alb", "alp", "beta2_mg", "ldh", "mcv", "mchc", "mch", "ft3", "ft4", "dbil", "tba", "che", "ibil"):
+for _key in ("ft3", "ft4", "dbil", "tba", "che", "ibil"):
     METRICS[_key]["requires_lab_range"] = True
     METRICS[_key]["low"] = None
     METRICS[_key]["high"] = None
@@ -193,12 +202,18 @@ def _range_for(key: str, sex: str = "unknown", parsed: dict = None):
     meta = METRICS[key]
     parsed = parsed or {}
     age = parsed.get("age")
+    lab_range = _parse_lab_reference((parsed.get("_metric_references") or {}).get(key))
+    if lab_range is not None:
+        return lab_range
     if key == "bmi" and isinstance(age, (int, float)) and age < 18:
         return None, None
     if key == "tsh":
-        return None, None
-    if meta.get("requires_lab_range"):
-        return None, None
+        system = parsed.get("_lab_system")
+        return TSH_SYSTEM_RANGES.get(system, (None, None))
+    if key == "uric_acid":
+        if sex not in ("male", "female") or not isinstance(age, (int, float)) or age < 18:
+            return None, None
+        return None, SEX_RANGES[key][sex][1]
     if key == "bun":
         if sex not in ("male", "female") or not isinstance(age, (int, float)) or not 20 <= age <= 79:
             return None, None
@@ -226,13 +241,42 @@ def _range_for(key: str, sex: str = "unknown", parsed: dict = None):
         if sex not in ("male", "female"):
             return None, None
         return SEX_RANGES[key][sex]
+    if meta.get("requires_lab_range"):
+        return None, None
     return meta.get("low"), meta.get("high")
+
+
+def _parse_lab_reference(reference):
+    """Parse a report range (including one-sided cutoffs) as a comparison boundary."""
+    text = str(reference or "").replace("，", ",").strip()
+    if not text:
+        return None
+    numbers = re.findall(r"\d+(?:\.\d+)?", text)
+    if len(numbers) >= 2 and re.search(r"(?:~|～|至|到|-|–|—)", text):
+        low, high = map(float, numbers[:2])
+        return (min(low, high), max(low, high))
+    if len(numbers) == 1 and re.search(r"(?:<=|≤|<|不高于|小于)", text):
+        return None, float(numbers[0])
+    if len(numbers) == 1 and re.search(r"(?:>=|≥|>|不低于|大于)", text):
+        return float(numbers[0]), None
+    return None
 
 
 def metric_status(key: str, value: float, sex: str = "unknown", parsed: dict = None) -> str:
     """返回 normal / warning / danger / low / none（资料不支持判读）。"""
     if key not in METRICS or not isinstance(value, (int, float)):
         return "none"
+    parsed = parsed or {}
+    lab_range = _parse_lab_reference((parsed.get("_metric_references") or {}).get(key))
+    if lab_range is not None:
+        lo, hi = lab_range
+        if lo is not None and value < lo:
+            return "low"
+        if hi is not None and value > hi:
+            return "warning"
+        return "normal"
+    if key == "hba1c":
+        return "warning" if value >= METRICS[key]["screening_threshold"] else "none"
     lo, hi = _range_for(key, sex, parsed)
     if lo is None and hi is None:
         return "none"
@@ -299,8 +343,8 @@ NON_METRIC_KEYS = {"sex", "age", "height", "weight", "height_cm", "weight_kg"}
 def _custom_reference_status(value, reference):
     """仅比较 OCR/用户录入的数值与同一份报告给出的数值区间，不赋予医学含义。"""
     text = str(reference or "").replace("，", ",").strip()
-    numbers = re.findall(r"[-+]?\d+(?:\.\d+)?", text)
-    if len(numbers) >= 2 and re.search(r"(?:~|～|至|到|-|—)", text):
+    numbers = re.findall(r"\d+(?:\.\d+)?", text)
+    if len(numbers) >= 2 and re.search(r"(?:~|～|至|到|-|–|—)", text):
         low, high = map(float, numbers[:2])
         if low > high:
             low, high = high, low
@@ -334,7 +378,14 @@ def _item(k: str, v, sex: str, parsed: dict = None) -> dict:
     st = metric_status(k, v, sex, parsed) if known else "none"
     low, high = _range_for(k, sex, parsed) if known else (None, None)
     unit = meta.get("unit", "")
-    if low is not None and high is not None:
+    lab_reference = str(((parsed or {}).get("_metric_references") or {}).get(k) or "").strip()
+    if lab_reference:
+        reference = f"报告参考范围：{lab_reference}"
+    elif k == "hba1c":
+        reference = "筛查提示界值 ≥6.5%"
+    elif k == "uric_acid" and sex in ("male", "female") and isinstance((parsed or {}).get("age"), (int, float)) and (parsed or {}).get("age") >= 18:
+        reference = f"复查提示界值 >{420 if sex == 'male' else 360:g} {unit}"
+    elif low is not None and high is not None:
         reference = f"{low:g}～{high:g} {unit}".strip()
     elif low is not None:
         reference = f"≥{low:g} {unit}".strip()
@@ -342,6 +393,11 @@ def _item(k: str, v, sex: str, parsed: dict = None) -> dict:
         reference = f"≤{high:g} {unit}".strip()
     else:
         reference = ""
+    status_label = STATUS_LABEL.get(st, "未判读")
+    if k == "hba1c" and not lab_reference:
+        status_label = "达到复查界值" if st == "warning" else "低于复查界值" if st == "none" else status_label
+    elif k == "uric_acid" and st == "none" and not lab_reference:
+        status_label = "需补充性别年龄"
     return {
         "key": k,
         "name": meta.get("name") or k,
@@ -349,10 +405,13 @@ def _item(k: str, v, sex: str, parsed: dict = None) -> dict:
         "unit": meta.get("unit", ""),
         "reference": reference,
         "status": st,
-        "status_label": STATUS_LABEL.get(st, "未判读"),
+        "status_label": status_label,
         "dev": deviation(k, v, sex, parsed) if known else 0.0,
         "reference_note": meta.get("reference_note", ""),
-        "auto_judgement": st != "none",
+        "reference_based": bool(lab_reference),
+        "judgement_note": ("低于6.5%复查界值；这不等同于正常诊断，也不能排除糖尿病。" if k == "hba1c" and st == "none" else
+                           "尿酸界值需按性别和成人标准判读；请补充性别、年龄并以非同日复测确认。" if k == "uric_acid" and st == "none" else ""),
+        "auto_judgement": st != "none" or k == "hba1c",
         "anchor": anchor_of(k),
         "known": known,
     }
@@ -418,11 +477,11 @@ def count_abnormal(parsed: dict) -> int:
 # 本地筛查分：先在指标组内平均，再按组的相对重要性汇总。
 # 这不是卫健委发布的临床评分，也不预测发病概率。组权重强调常见可干预风险因子。
 SCORE_GROUPS = {
-    "cardiometabolic": {"weight": 35, "keys": {"sbp", "dbp", "fast_glucose", "hba1c"}},
-    "lipids": {"weight": 25, "keys": {"tg", "non_hdl", "tc", "ldl", "hdl"}},
-    "weight": {"weight": 15, "keys": {"bmi"}},
-    "liver_kidney": {"weight": 15, "keys": {"alt", "ast", "ggt", "tbill", "creatinine", "bun"}},
-    "blood": {"weight": 10, "keys": {"hgb", "wbc", "plt", "mcv", "mch", "mchc", "hct", "rbc"}},
+    "cardiometabolic": {"name": "血压与血糖", "weight": 35, "keys": {"sbp", "dbp", "fast_glucose", "hba1c"}},
+    "lipids": {"name": "血脂", "weight": 25, "keys": {"tg", "non_hdl", "tc", "ldl", "hdl"}},
+    "weight": {"name": "体重", "weight": 15, "keys": {"bmi"}},
+    "liver_kidney": {"name": "肝肾功能", "weight": 15, "keys": {"alt", "ast", "ggt", "tbill", "creatinine", "bun", "uric_acid"}},
+    "blood": {"name": "血常规", "weight": 10, "keys": {"hgb", "wbc", "plt", "mcv", "mch", "mchc", "hct", "rbc"}},
 }
 _STATUS_PENALTY = {"normal": 0.0, "low": 0.25, "warning": 0.25, "danger": 0.6}
 
@@ -455,9 +514,9 @@ def score_metadata(parsed: dict) -> dict:
         if key in METRICS and isinstance(value, (int, float)) and metric_status(key, value, sex, parsed) != "none":
             covered.append(key)
     custom_covered = [item for item in _custom_items(parsed) if item["status"] != "none"]
-    groups = [{"name": name, "weight": data["weight"],
+    groups = [{"name": data["name"], "weight": data["weight"],
                "included": any(key in covered for key in data["keys"])}
-              for name, data in SCORE_GROUPS.items()]
+              for data in SCORE_GROUPS.values()]
     if custom_covered:
         groups.append({"name": "报告自带参考范围项目", "weight": 10, "included": True})
     return {"score_type": "本地加权筛查参考分", "scorable_count": len(covered) + len(custom_covered),

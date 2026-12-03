@@ -39,6 +39,7 @@ def list_metrics(_: str = Depends(current_user)):
                 "has_rule": k in rules.RULES,
                 "requires_lab_range": bool(m.get("requires_lab_range")),
                 "reference_note": m.get("reference_note", ""),
+                "screening_threshold": m.get("screening_threshold"),
             }
             for k, m in refs.METRICS.items()
         ],

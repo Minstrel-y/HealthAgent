@@ -59,6 +59,7 @@ class RecordIn(BaseModel):
     metrics: MetricsIn | None = None
     check_type: str = "general"
     lab_system: str | None = None
+    metric_references: dict[str, str] = Field(default_factory=dict, max_length=100)
     custom_metrics: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
     exam_date: str | None = None  # 实际体检日期 YYYY-MM-DD；缺失时趋势使用录入日期
 
@@ -94,6 +95,7 @@ class RecordUpdateIn(BaseModel):
     metrics: dict[str, Any] = Field(default_factory=dict)
     check_type: str | None = None
     lab_system: str | None = None
+    metric_references: dict[str, str] | None = None
     custom_metrics: list[dict[str, Any]] | None = Field(default=None, max_length=200)
     exam_date: str | None = None
 

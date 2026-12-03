@@ -68,14 +68,24 @@ def clean_custom_metrics(items):
     return cleaned
 
 
-def attach_metadata(metrics, check_type, custom_metrics, lab_system=None):
+def attach_metadata(metrics, check_type, custom_metrics, lab_system=None, metric_references=None):
     result = dict(metrics)
     result["_check_type"] = check_type if check_type in CHECK_TYPES else "other"
     # 与本次甲状腺报告匹配的检测系统，未选择时不进行 TSH 数值判读。
     if lab_system in TSH_SYSTEM_RANGES:
         result["_lab_system"] = lab_system
+    references = clean_metric_references(metric_references)
+    if references:
+        result["_metric_references"] = references
     result["_custom_metrics"] = clean_custom_metrics(custom_metrics)
     return result
+
+
+def clean_metric_references(references):
+    if not isinstance(references, dict):
+        return {}
+    return {key: str(value).strip()[:100] for key, value in references.items()
+            if key in METRICS and isinstance(value, str) and value.strip()}
 
 
 def normalize_exam_date(value):
@@ -224,7 +234,7 @@ def create_record(body: RecordIn, username: str = Depends(current_user),
     elif body.extra_text.strip():
         raw += f"\n其他检查项目：{body.extra_text.strip()}"
 
-    stored = attach_metadata(metrics, body.check_type, body.custom_metrics, body.lab_system)
+    stored = attach_metadata(metrics, body.check_type, body.custom_metrics, body.lab_system, body.metric_references)
     if exam_date := normalize_exam_date(body.exam_date):
         stored["_exam_date"] = exam_date
     record_id = db.insert_record(username, raw, stored)
@@ -291,7 +301,8 @@ def update_record(record_id: int, body: RecordUpdateIn, username: str = Depends(
     metrics = clean_metrics(body.metrics)
     stored = attach_metadata(metrics, body.check_type or r["parsed_data"].get("_check_type", "general"),
                              body.custom_metrics if body.custom_metrics is not None else r["parsed_data"].get("_custom_metrics", []),
-                             body.lab_system if body.lab_system is not None else r["parsed_data"].get("_lab_system"))
+                             body.lab_system if body.lab_system is not None else r["parsed_data"].get("_lab_system"),
+                             body.metric_references if body.metric_references is not None else r["parsed_data"].get("_metric_references", {}))
     exam_date = normalize_exam_date(body.exam_date if body.exam_date is not None else r["parsed_data"].get("_exam_date"))
     if exam_date:
         stored["_exam_date"] = exam_date

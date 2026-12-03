@@ -75,11 +75,14 @@
               <el-tooltip v-if="field.referenceNote" :content="field.referenceNote" placement="top" :show-after="250">
                 <span class="muted" style="font-size:11px;cursor:help;">参考区间说明 ⓘ</span>
               </el-tooltip>
+              <el-input v-if="field.requiresLabRange" v-model="metricReferences[field.key]" size="small"
+                        placeholder="原报告参考范围，如 4.0–6.0" maxlength="100"
+                        style="margin-top:4px" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-divider content-position="left">其他数值指标（未纳入规则库，不参与自动判读与评分）</el-divider>
-        <p class="muted" style="margin:-4px 0 14px">报告识别到但指标库未收录的项目会出现在这里。请核对名称、数值、单位和参考范围。</p>
+        <el-divider content-position="left">其他数值指标（自定义项目）</el-divider>
+        <p class="muted" style="margin:-4px 0 14px">报告中未收录为标准字段的项目会出现在这里。填写原报告参考范围后，系统可按范围提示高于、低于或在范围内；该比较不构成疾病判断。</p>
         <el-row v-for="(item, i) in customMetrics" :key="item.id" :gutter="8" style="margin-bottom:10px">
           <el-col :xs="12" :sm="7"><el-input v-model="item.name" placeholder="指标名称" maxlength="100"><template #prepend v-if="item.auto">识别</template></el-input></el-col>
           <el-col :xs="12" :sm="5"><el-input-number v-model="item.value" :controls="false" placeholder="数值" style="width:100%" /></el-col>
@@ -121,6 +124,7 @@ const labSystem = ref('')
 const examDate = ref('')
 const isFutureDate = (day) => day.getTime() > Date.now()
 const customMetrics = ref([])
+const metricReferences = reactive({})
 const form = reactive({ sex: null, age: null, height: null, weight: null })
 const fields = ref([])
 const checkTypes = ref([
@@ -164,7 +168,8 @@ const loadCatalog = async () => {
   if (Array.isArray(catalog?.metrics)) {
     fields.value = catalog.metrics.map(m => ({
       key: m.key, label: m.unit ? `${m.name} (${m.unit})` : m.name,
-      referenceNote: m.reference_note || '', requiresLabRange: !!m.requires_lab_range
+      referenceNote: m.reference_note || '', requiresLabRange: !!m.requires_lab_range,
+      screeningThreshold: m.screening_threshold ?? null
     }))
     for (const f of fields.value) if (!(f.key in form)) form[f.key] = null
     // 异步加载之前已识别的字段也能显示出来。
@@ -276,7 +281,8 @@ const submit = async () => {
       return
     }
     const result = await api.createRecord({ raw_text: rawText.value.trim(), extra_text: extraText.value,
-      metrics, check_type: checkType.value, lab_system: labSystem.value || null, custom_metrics: custom,
+      metrics, check_type: checkType.value, lab_system: labSystem.value || null,
+      metric_references: Object.fromEntries(Object.entries(metricReferences).filter(([, v]) => String(v || '').trim())), custom_metrics: custom,
       exam_date: examDate.value || null })
     if (result.report_error) ElMessage.warning(`指标已保存；${result.report_error}`)
     else ElMessage.success('报告生成完成')

@@ -5,6 +5,7 @@ import math
 
 
 SOURCES = {
+    "uric_acid": {"title": "国家卫健委：高尿酸血症与痛风患者膳食指导 WS/T 560—2017", "url": "https://www.nhc.gov.cn/ewebeditor/uploadfile/2018/06/20180613135747350.pdf"},
     "blood_pressure": {"title": "国家卫健委《中国公民健康素养——基本知识与技能释义》", "url": "https://www.nhc.gov.cn/xcs/c100123/202404/c30d31cb877749ce94ce23d2c55ad973/files/1733220375762_77083.pdf#page=12"},
     "glucose": {"title": "国家卫健委《糖尿病筛查和诊断》附录5", "url": "https://www.nhc.gov.cn/wjw/c100378/202301/7faed9993c9b45aea158c5335346f282/files/1732844468278_20318.pdf#page=64"},
     "lipid": {"title": "国家卫健委《成人高脂血症食养指南（2023年版）》", "url": "https://www.nhc.gov.cn/sps/c100088/202301/f01895a06c5349ef999f25da833c166d/files/1732844468018_41219.pdf#page=45"},
@@ -15,7 +16,7 @@ DOMAINS = (
     {"key": "blood_pressure", "name": "血压跟踪", "metrics": (
         ("sbp", "收缩压", "mmHg", 120, 140, False, 5),
         ("dbp", "舒张压", "mmHg", 80, 90, False, 3)),
-     "advice": "按规范在安静状态下复测血压并记录；若多次偏高，请到全科或心内科评估。日常注意限盐、规律活动。",
+     "advice": "按规范在安静状态下复测血压并记录；若多次偏高，请到全科或心内科评估。日常减少高盐食品，成人食盐摄入以每日不超过5克为健康教育目标，并逐步保持规律活动。",
      "note": "高血压诊断需规范测量；未服药者通常需在不同日测量3次。"},
     {"key": "glucose", "name": "血糖跟踪", "metrics": (
         ("fast_glucose", "空腹血糖", "mmol/L", 6.1, 7.0, False, .3),),
@@ -26,12 +27,16 @@ DOMAINS = (
         ("tc", "总胆固醇", "mmol/L", 5.2, 6.2, False, .2),
         ("tg", "甘油三酯", "mmol/L", 1.7, 2.3, False, .2),
         ("hdl", "高密度脂蛋白", "mmol/L", 1.0, 1.0, True, .1)),
-     "advice": "结合饮食、运动和吸烟情况管理血脂；持续异常时到全科或心内科评估个体化血脂目标。",
+     "advice": "减少含糖饮料、油炸食品和高饱和脂肪食物，增加蔬菜、豆类及全谷物并保持规律活动；持续异常时到全科或心内科评估个体化血脂目标。",
      "note": "表中界值用于一般人群初步观察，已有心血管病等人群的 LDL 目标需个体化。"},
     {"key": "weight", "name": "体重与 BMI 跟踪", "metrics": (
         ("bmi", "BMI", "kg/m²", 24, 28, False, .5),),
      "advice": "结合腰围、饮食和活动情况管理体重；如果 BMI 持续升高，可向医生或营养师咨询。",
      "note": "BMI 只用于成人体重分层，不能单独评价体脂或全部健康风险。"},
+    {"key": "uric_acid", "name": "尿酸跟踪", "metrics": (
+        ("uric_acid", "尿酸", "μmol/L", 0, 0, False, 15, {"male": 420, "female": 360}),),
+     "advice": "减少酒精和含糖饮料，限制动物内脏及浓肉汤；避免快速减重。饮水量需结合心肾功能和医生建议调整。",
+     "note": "WS/T 560—2017 高尿酸血症界值为通常饮食状态下非同日2次空腹检测：男性>420、女性>360 μmol/L；跟踪值仅作复测提示，不据单次值诊断。"},
 )
 
 
@@ -63,7 +68,14 @@ def _level(value, watch, high, inverse):
 
 
 def _metric_result(records, spec):
-    key, name, unit, watch, high, inverse, min_change = spec
+    key, name, unit, watch, high, inverse, min_change, *extra = spec
+    sex_limits = extra[0] if extra else None
+    if sex_limits:
+        latest_sex = next(((r.get("parsed_data") or {}).get("sex") for r in reversed(records)
+                           if (r.get("parsed_data") or {}).get(key) is not None), None)
+        if latest_sex not in sex_limits:
+            return None
+        watch = high = sex_limits[latest_sex]
     observations = _observations(records, key)
     if not observations:
         return None

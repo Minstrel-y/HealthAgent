@@ -437,6 +437,7 @@ const metricHistory = computed(() => {
 const metricReference = computed(() => {
   const it = selectedMetric.value
   if (!it) return ''
+  if (it.judgement_note) return it.judgement_note
   if (it.reference_based) return `按本次报告所附参考范围比较：${it.reference}。不等同于疾病诊断。`
   if (it.reference) return `本次报告参考范围：${it.reference}`
   if (it.known === false || it.status === 'none') return '未收录本地参考区间，请以原检验报告为准。'
@@ -448,6 +449,7 @@ const metricReference = computed(() => {
 const metricDetailSummary = computed(() => {
   const it = selectedMetric.value
   if (!it) return ''
+  if (it.judgement_note) return '已按国家卫生行业标准中的筛查界值核对；这不是确诊结论。'
   if (it.reference_based) return `识别值${it.status_label}。仅按该报告给出的参考范围对照，不构成疾病判断。`
   if (it.known === false || it.status === 'none') return '该项目尚未纳入本地规则库，仅显示原始检查值；不能自动判断是否正常。'
   if (it.status === 'normal') return '本次数值在系统参考范围内。单项数值正常不代表相应器官或系统不存在其他问题。'

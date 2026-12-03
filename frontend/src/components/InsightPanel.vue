@@ -101,6 +101,15 @@
           <li v-for="(a, i) in rule.actions" :key="i">{{ a }}</li>
         </ul>
 
+        <div class="sec-title">饮食与活动建议</div>
+        <ul class="rule-list action">
+          <li v-for="(a, i) in (rule.nutrition || [])" :key="i">{{ a }}</li>
+        </ul>
+        <div v-if="rule.sources?.length" class="sec-title">参考来源</div>
+        <ul class="rule-list sources">
+          <li v-for="(source, i) in rule.sources" :key="i"><a :href="source.url" target="_blank" rel="noopener">{{ source.title }}</a></li>
+        </ul>
+
         <p class="faint" style="margin-top:16px;">{{ disclaimer }}</p>
       </div>
     </el-drawer>
