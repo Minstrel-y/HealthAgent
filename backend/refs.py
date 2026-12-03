@@ -397,7 +397,18 @@ def _item(k: str, v, sex: str, parsed: dict = None) -> dict:
     if k == "hba1c" and not lab_reference:
         status_label = "达到复查界值" if st == "warning" else "低于复查界值" if st == "none" else status_label
     elif k == "uric_acid" and st == "none" and not lab_reference:
-        status_label = "需补充性别年龄"
+        status_label = "需补充适用条件"
+    urate_note = ""
+    if k == "uric_acid" and st == "none" and not lab_reference:
+        missing = []
+        if sex not in ("male", "female"):
+            missing.append("性别")
+        age = (parsed or {}).get("age")
+        if not isinstance(age, (int, float)):
+            missing.append("年龄")
+        elif age < 18:
+            missing.append("成人标准不适用")
+        urate_note = f"尿酸需按性别和成人标准判读；当前{'、'.join(missing) or '适用条件不足'}，并需非同日复测确认。"
     return {
         "key": k,
         "name": meta.get("name") or k,
@@ -409,8 +420,7 @@ def _item(k: str, v, sex: str, parsed: dict = None) -> dict:
         "dev": deviation(k, v, sex, parsed) if known else 0.0,
         "reference_note": meta.get("reference_note", ""),
         "reference_based": bool(lab_reference),
-        "judgement_note": ("低于6.5%复查界值；这不等同于正常诊断，也不能排除糖尿病。" if k == "hba1c" and st == "none" else
-                           "尿酸界值需按性别和成人标准判读；请补充性别、年龄并以非同日复测确认。" if k == "uric_acid" and st == "none" else ""),
+        "judgement_note": ("低于6.5%复查界值；这不等同于正常诊断，也不能排除糖尿病。" if k == "hba1c" and st == "none" else urate_note),
         "auto_judgement": st != "none" or k == "hba1c",
         "anchor": anchor_of(k),
         "known": known,

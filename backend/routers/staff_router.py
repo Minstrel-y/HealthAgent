@@ -12,6 +12,7 @@ from pydantic import Field
 
 import db
 import rules
+import refs
 import report_service
 from consent import require_ai_consent, require_health_consent
 from rbac import Actor, current_actor, require_roles
@@ -21,6 +22,41 @@ from routers.records_router import attach_metadata, clean_custom_metrics, clean_
 staff = APIRouter(prefix="/api/staff", tags=["staff"])
 admin = APIRouter(prefix="/api/admin", tags=["admin"])
 patient = APIRouter(prefix="/api", tags=["diagnoses"])
+
+
+def _with_reference_ranges(record: dict) -> dict:
+    """Attach the applicable numeric/report range for each displayed result."""
+    result = dict(record)
+    parsed = result.get("parsed_data") or {}
+    sex = parsed.get("sex", "unknown")
+    if sex in ("男", "男性", "M", "m"):
+        sex = "male"
+    elif sex in ("女", "女性", "F", "f"):
+        sex = "female"
+    report_ranges = parsed.get("_metric_references") or {}
+    ranges = {}
+    for key, value in parsed.items():
+        if key.startswith("_") or key in refs.NON_METRIC_KEYS or not isinstance(value, (int, float)):
+            continue
+        report_range = str(report_ranges.get(key) or "").strip()
+        if report_range:
+            ranges[key] = report_range
+            continue
+        if key not in refs.METRICS:
+            ranges[key] = "原报告未提供参考范围"
+            continue
+        low, high = refs._range_for(key, sex, parsed)
+        unit = refs.METRICS[key].get("unit", "")
+        if low is not None and high is not None:
+            ranges[key] = f"{low:g}～{high:g}{' ' + unit if unit else ''}"
+        elif low is not None:
+            ranges[key] = f"≥{low:g}{' ' + unit if unit else ''}"
+        elif high is not None:
+            ranges[key] = f"≤{high:g}{' ' + unit if unit else ''}"
+        else:
+            ranges[key] = "原报告未提供参考范围"
+    result["reference_ranges"] = ranges
+    return result
 
 
 def _allowed_staff_record(record_id: int, actor: Actor) -> dict:
@@ -48,12 +84,38 @@ def list_patient_records(username: str, actor: Actor = Depends(require_roles("do
     if not target or (actor.role == "doctor" and
                       (target["role"] != "user" or not db.doctor_can_access_patient(actor.username, username))):
         raise HTTPException(404, "患者不存在")
-    return {"username": username, "records": db.get_records(username)}
+    return {"username": username, "records": [_with_reference_ranges(row) for row in db.get_records(username)]}
 
 
 @staff.get("/records/{record_id}")
 def staff_record(record_id: int, actor: Actor = Depends(require_roles("doctor", "admin"))):
-    return _allowed_staff_record(record_id, actor)
+    record = _with_reference_ranges(_allowed_staff_record(record_id, actor))
+    record["ai_review"] = db.record_ai_review(record_id)
+    record["ai_review_history"] = db.record_ai_review_history(record_id)
+    return record
+
+
+class AIReviewIn(BaseModel):
+    decision: Literal["accepted", "revised", "rejected"]
+    conclusion: str = Field(min_length=2, max_length=4000)
+    advice: str = Field(default="", max_length=4000)
+    note: str = Field(default="", max_length=2000)
+
+
+@staff.post("/records/{record_id}/ai-review", status_code=201)
+def staff_review_ai_report(record_id: int, body: AIReviewIn,
+                           actor: Actor = Depends(require_roles("doctor"))):
+    _allowed_staff_record(record_id, actor)
+    if len(body.conclusion.strip()) < 2:
+        raise HTTPException(400, "医生审核结论至少填写2个字")
+    try:
+        review_id = db.save_record_ai_review(record_id, actor.username, {
+            **body.model_dump(), "conclusion": body.conclusion.strip(),
+            "advice": body.advice.strip(), "note": body.note.strip()
+        })
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"id": review_id, "record_id": record_id, "status": body.decision}
 
 
 @staff.get("/records/{record_id}/insights")

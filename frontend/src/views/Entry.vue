@@ -75,7 +75,7 @@
               <el-tooltip v-if="field.referenceNote" :content="field.referenceNote" placement="top" :show-after="250">
                 <span class="muted" style="font-size:11px;cursor:help;">参考区间说明 ⓘ</span>
               </el-tooltip>
-              <el-input v-if="field.requiresLabRange" v-model="metricReferences[field.key]" size="small"
+              <el-input v-if="field.requiresLabRange || metricReferences[field.key]" v-model="metricReferences[field.key]" size="small"
                         placeholder="原报告参考范围，如 4.0–6.0" maxlength="100"
                         style="margin-top:4px" />
             </el-form-item>
@@ -90,6 +90,8 @@
           <el-col :xs="10" :sm="6"><el-input v-model="item.reference" placeholder="参考范围（选填）" maxlength="100" /></el-col>
           <el-col :xs="2" :sm="2"><el-button type="danger" text @click="customMetrics.splice(i,1)">删除</el-button></el-col>
         </el-row>
+        <el-alert v-if="hasRecognitionWarning" type="warning" :closable="false" style="margin:10px 0"
+                  title="有识别结果的项目名称或单位需要核对；系统已避免将其直接用于异常判定和评分。" />
         <el-button @click="addCustom">+ 添加自定义指标</el-button>
         <el-form-item label="其他项目" style="margin-top:16px">
           <el-input v-model="extraText" type="textarea" :rows="2" placeholder="非数值项目，例如：心电图窦性心律；腹部 B 超未见明显异常" />
@@ -124,6 +126,7 @@ const labSystem = ref('')
 const examDate = ref('')
 const isFutureDate = (day) => day.getTime() > Date.now()
 const customMetrics = ref([])
+const hasRecognitionWarning = computed(() => customMetrics.value.some(m => String(m.name || '').includes('待核对')))
 const metricReferences = reactive({})
 const form = reactive({ sex: null, age: null, height: null, weight: null })
 const fields = ref([])
@@ -206,6 +209,9 @@ const recognize = async (kind) => {
       recognizedSource = source
       recognizedKind = kind
       fillForm(recognized)
+      for (const [key, value] of Object.entries(response.metric_references || {})) {
+        if (value && fields.value.some(field => field.key === key)) metricReferences[key] = String(value)
+      }
       fillCustom(response.custom_metrics || [])
       const count = Object.keys(recognized).length + (response.custom_metrics?.length || 0)
       if (count) ElMessage.success(`识别到 ${count} 项检查数据，请核对后保存`)
@@ -230,6 +236,7 @@ const onFileChange = (uploadFile) => {
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
   previewUrl.value = fileObj?.type?.startsWith('image/') ? URL.createObjectURL(fileObj) : ''
   recognized = {}
+  for (const key of Object.keys(metricReferences)) delete metricReferences[key]
   recognizedSource = null
   recognizedKind = null
   customMetrics.value = customMetrics.value.filter(m => !m.auto)

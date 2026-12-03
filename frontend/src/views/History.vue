@@ -35,6 +35,11 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="医生审核" width="140">
+          <template #default="{ row }">
+            <el-tag :type="reviewTagType(row.ai_review)" size="small">{{ reviewLabel(row.ai_review, row.has_report) }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="315" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="toggle(row.id)">详情</el-button>
@@ -83,6 +88,14 @@
             </li>
           </ul>
         </template>
+        <el-alert v-if="row.detail.report" :title="reviewLabel(row.detail.ai_review, true)" :type="reviewTagType(row.detail.ai_review)" :closable="false" show-icon style="margin-top:14px;">
+          <template v-if="row.detail.ai_review">
+            <p><b>{{ row.detail.ai_review.status === 'stale' ? '上次审核结论（对应旧版 AI 报告）：' : '医生结论：' }}</b>{{ row.detail.ai_review.conclusion }}</p>
+            <p v-if="row.detail.ai_review.advice"><b>医生建议：</b>{{ row.detail.ai_review.advice }}</p>
+            <small>{{ row.detail.ai_review.doctor_username }} · {{ row.detail.ai_review.created_at }}</small>
+          </template>
+          <span v-else>AI 内容仅供参考，尚未有医生审核意见。</span>
+        </el-alert>
       </div>
     </div>
 
@@ -173,6 +186,12 @@ const expandedRows = computed(() =>
 )
 
 const fmtCell = (v) => (v === null || v === undefined || v === '' ? '—' : v)
+const reviewLabel = (review, hasReport) => {
+  if (!hasReport) return '暂无 AI 评定'
+  if (!review) return '待医生审核'
+  return ({ accepted: '医生已认可', revised: '医生已修正确认', rejected: '医生未采纳', stale: '审核已过期' })[review.status] || '待医生审核'
+}
+const reviewTagType = (review) => ({ accepted: 'success', revised: 'success', rejected: 'warning', stale: 'warning' })[review?.status] || 'info'
 
 const labelOf = (key) => {
   if (key === 'sex') return '性别'

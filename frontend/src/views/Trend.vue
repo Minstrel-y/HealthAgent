@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="page-title">长期指标趋势跟踪</div>
-    <p class="muted">健康得分与指标变化全部本地计算，不调用模型；下方三段趋势分析会在首次打开时生成一次。</p>
+    <p class="muted">筛查分、慢性病跟踪和生活建议基于本地规则；趋势总结由 AI 辅助生成。每条运动与作息建议均展示对应指标依据。</p>
 
     <div v-if="loading" class="card"><el-skeleton :rows="8" animated /></div>
 
@@ -46,11 +46,22 @@
       </div>
 
       <div class="card" style="margin-top:16px;">
-        <div class="card-title">运动与作息建议</div>
-        <ul v-if="analysis?.advice?.length" style="margin:0 0 0 18px;padding:0;">
-          <li v-for="(a, i) in analysis.advice" :key="i" style="line-height:1.9;">{{ a }}</li>
-        </ul>
-        <div v-else class="muted">暂无建议</div>
+        <div class="card-title">基于体检数据的运动与作息建议</div>
+        <p class="muted lifestyle-intro">每条建议都附有对应指标依据。未记录的运动和睡眠习惯不会被系统猜测。</p>
+        <div v-if="chronic?.lifestyle" class="lifestyle-grid">
+          <section v-for="group in lifestyleGroups" :key="group.key" class="lifestyle-group">
+            <h3>{{ group.title }}</h3>
+            <article v-for="(item, i) in chronic.lifestyle[group.key] || []" :key="i" class="lifestyle-item">
+              <b>{{ item.title }}</b>
+              <p>{{ item.text }}</p>
+              <small>数据依据：{{ item.reason }}</small>
+              <a v-if="item.source?.url" :href="item.source.url" target="_blank" rel="noopener noreferrer">{{ item.source.title }}</a>
+            </article>
+          </section>
+        </div>
+        <p v-if="chronic?.lifestyle?.limitations" class="lifestyle-limit">{{ chronic.lifestyle.limitations }}</p>
+        <p v-if="chronic?.lifestyle?.basis" class="muted lifestyle-basis">{{ chronic.lifestyle.basis }}</p>
+        <div v-if="!chronic?.lifestyle && !chronicLoading" class="muted">{{ chronic?.summary || '当前没有足够的体检数据生成个体化建议。' }}</div>
       </div>
 
       <section class="card chronic-section" aria-labelledby="chronic-title">
@@ -100,7 +111,7 @@
         <div v-if="!seriesKeys.length" class="muted">暂无可用于绘制趋势的结构化指标</div>
       </div>
 
-      <p class="muted" style="margin-top:12px;">本结果由 AI 生成，仅为健康科普参考，不能替代执业医师诊断。</p>
+      <p class="muted" style="margin-top:12px;">趋势总结由 AI 辅助生成；慢性病跟踪和个体建议依据本地规则及已录入数据。所有内容仅作健康科普参考，不能替代执业医师诊断。</p>
     </template>
 
     <div v-else class="card" style="text-align:center;padding:40px;">
@@ -124,6 +135,10 @@ const chronic = ref(null)
 const chronicLoading = ref(true)
 const chronicError = ref('')
 const statusText = { attention: '建议复查', watch: '持续关注', stable: '目前平稳', insufficient: '数据不足' }
+const lifestyleGroups = [
+  { key: 'activity', title: '运动安排' },
+  { key: 'routine', title: '饮食与作息' }
+]
 
 const scoreRef = ref(null)
 const chartRefs = {}
@@ -322,5 +337,16 @@ onBeforeUnmount(() => {
 .chronic-note { font-size: 12px; color: #64748b; line-height: 1.6; margin: 10px 0; }
 .chronic-source { color: #0e7490; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .chronic-disclaimer { font-size: 12px; line-height: 1.7; margin: 14px 0 0; }
+.lifestyle-intro, .lifestyle-basis { line-height: 1.6; margin: 5px 0 14px; }
+.lifestyle-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.lifestyle-group { min-width: 0; }
+.lifestyle-group h3 { font-size: 14px; color: #334155; margin: 2px 0 8px; }
+.lifestyle-item { border: 1px solid #e2e8f0; background: #fbfdff; border-radius: 10px; padding: 12px 14px; margin-bottom: 9px; }
+.lifestyle-item b { color: #0f172a; font-size: 13px; }
+.lifestyle-item p { margin: 6px 0; line-height: 1.7; color: #334155; font-size: 13px; }
+.lifestyle-item small { display: block; color: #64748b; line-height: 1.6; }
+.lifestyle-item a { display: inline-block; margin-top: 6px; color: #0e7490; font-size: 12px; line-height: 1.5; }
+.lifestyle-limit { padding: 10px 12px; margin: 8px 0; border-radius: 8px; background: #f8fafc; color: #64748b; font-size: 12px; line-height: 1.7; }
 @media (max-width: 760px) { .chronic-grid { grid-template-columns: 1fr; } .chronic-heading { flex-wrap: wrap; } }
+@media (max-width: 760px) { .lifestyle-grid { grid-template-columns: 1fr; } }
 </style>

@@ -1,8 +1,8 @@
 <template>
-  <div class="lingbao">
+  <div class="lingbao" :style="positionStyle">
     <!-- 提示气泡：云朵上方轮播 -->
     <transition name="bubble">
-      <div v-if="bubbleVisible && !panelOpen" class="tip-bubble" @click="togglePanel">
+      <div v-if="bubbleVisible && !panelOpen" class="tip-bubble" :class="{ 'tip-left': openToLeft }" @click="togglePanel">
         <span class="tip-text">{{ currentTip }}</span>
         <span class="tip-icon">问</span>
       </div>
@@ -10,7 +10,8 @@
 
     <!-- 问答面板：直接复用现成 ChatBox 组件，零重复代码 -->
     <transition name="panel">
-      <div v-if="panelOpen" class="chat-panel">
+      <div v-if="panelOpen" class="chat-panel" :class="{ 'panel-below': panelPlacement.below }"
+           :style="panelPositionStyle">
         <header class="panel-head">
           <div class="panel-who">
             <LingbaoCloud :size="30" />
@@ -35,7 +36,11 @@
     </transition>
 
     <!-- 云朵本体 -->
-    <button class="cloud-btn" :class="{ talking: bubbleVisible && !panelOpen }" @click="togglePanel">
+    <button ref="cloudButton" class="cloud-btn"
+            :class="{ talking: bubbleVisible && !panelOpen, dragging }"
+            aria-label="拖动灵宝，点击打开 AI 助手"
+            @pointerdown="onPointerDown" @pointermove="onPointerMove"
+            @pointerup="onPointerUp" @pointercancel="onPointerUp" @click="onCloudClick">
       <LingbaoCloud :size="86" :glow="true" />
       <span v-if="!panelOpen && unread" class="badge">1</span>
     </button>
@@ -53,6 +58,95 @@ const bubbleVisible = ref(false)
 const tipIndex = ref(0)
 const unread = ref(true)
 const tips = ref([])
+const cloudButton = ref(null)
+const position = ref({ x: 0, y: 0 })
+const positionReady = ref(false)
+const dragging = ref(false)
+const openToLeft = computed(() => {
+  const bubbleWidth = Math.min(window.innerWidth <= 768 ? 260 : 300, window.innerWidth - 28)
+  return position.value.x + 86 - bubbleWidth < 14
+})
+const panelPlacement = computed(() => {
+  const buttonBottom = position.value.y + 98
+  const belowSpace = window.innerHeight - buttonBottom - 14
+  const aboveSpace = position.value.y - 26
+  const below = belowSpace >= aboveSpace
+  const available = Math.max(220, below ? belowSpace : aboveSpace)
+  const preferred = window.innerWidth <= 768 ? window.innerHeight * 0.7 : 560
+  const width = Math.min(364, window.innerWidth - 28)
+  const left = Math.max(14, Math.min(position.value.x + 86 - width, window.innerWidth - width - 14))
+  return { below, height: Math.min(preferred, available), left: left - position.value.x }
+})
+const panelPositionStyle = computed(() => ({
+  left: `${panelPlacement.value.left}px`, right: 'auto', height: `${panelPlacement.value.height}px`
+}))
+const positionStyle = computed(() => positionReady.value
+  ? { left: `${position.value.x}px`, top: `${position.value.y}px`, right: 'auto', bottom: 'auto' }
+  : {})
+const POSITION_KEY = `ha_lingbao_pos_${localStorage.getItem('ha_user') || 'guest'}`
+let pointerOrigin = null
+let dragMoved = false
+let skipNextClick = false
+let clickResetTimer = null
+
+function clampPosition(x, y) {
+  const margin = 14
+  const buttonSize = 86
+  return {
+    x: Math.max(margin, Math.min(x, window.innerWidth - buttonSize - margin)),
+    y: Math.max(margin, Math.min(y, window.innerHeight - buttonSize - margin))
+  }
+}
+
+function persistPosition() {
+  localStorage.setItem(POSITION_KEY, JSON.stringify(position.value))
+}
+
+function onPointerDown(event) {
+  if (event.button !== undefined && event.button !== 0) return
+  dragging.value = true
+  dragMoved = false
+  pointerOrigin = { id: event.pointerId, x: event.clientX, y: event.clientY,
+    left: position.value.x, top: position.value.y }
+  cloudButton.value?.setPointerCapture?.(event.pointerId)
+}
+
+function onPointerMove(event) {
+  if (!dragging.value || !pointerOrigin || pointerOrigin.id !== event.pointerId) return
+  const dx = event.clientX - pointerOrigin.x
+  const dy = event.clientY - pointerOrigin.y
+  if (Math.abs(dx) + Math.abs(dy) > 5) {
+    dragMoved = true
+    bubbleVisible.value = false
+  }
+  if (dragMoved) position.value = clampPosition(pointerOrigin.left + dx, pointerOrigin.top + dy)
+}
+
+function onPointerUp(event) {
+  if (!dragging.value || !pointerOrigin || pointerOrigin.id !== event.pointerId) return
+  dragging.value = false
+  pointerOrigin = null
+  if (dragMoved) {
+    persistPosition()
+    skipNextClick = true
+    clearTimeout(clickResetTimer)
+    clickResetTimer = setTimeout(() => { skipNextClick = false }, 350)
+  }
+}
+
+function onCloudClick() {
+  if (skipNextClick) {
+    skipNextClick = false
+    clearTimeout(clickResetTimer)
+    return
+  }
+  togglePanel()
+}
+
+function keepPositionInViewport() {
+  if (!positionReady.value) return
+  position.value = clampPosition(position.value.x, position.value.y)
+}
 
 const quickQuestions = [
   '我这次体检有什么问题？',
@@ -110,38 +204,55 @@ function togglePanel() {
 }
 
 onMounted(async () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(POSITION_KEY) || 'null')
+    position.value = saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)
+      ? clampPosition(saved.x, saved.y)
+      : clampPosition(window.innerWidth - 112, window.innerHeight - 112)
+  } catch {
+    position.value = clampPosition(window.innerWidth - 112, window.innerHeight - 112)
+  }
+  positionReady.value = true
+  window.addEventListener('resize', keepPositionInViewport)
   await buildTips()
   startRotate()
 })
 
 onBeforeUnmount(() => {
   clearTimeout(showTimer)
+  clearTimeout(clickResetTimer)
   clearInterval(tipTimer)
+  window.removeEventListener('resize', keepPositionInViewport)
 })
 </script>
 
 <style scoped>
 .lingbao {
   position: fixed;
+  left: auto;
+  top: auto;
   right: 26px;
   bottom: 26px;
   z-index: 2000;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
+  width: 86px;
+  height: 86px;
 }
 
 /* ---------- 云朵按钮 ---------- */
 .cloud-btn {
   position: relative;
+  width: 86px;
+  height: 86px;
   border: none;
   background: transparent;
   padding: 0;
   cursor: pointer;
   transition: transform 0.22s ease;
   filter: drop-shadow(0 12px 26px rgba(120, 160, 200, 0.28));
+  touch-action: none;
+  cursor: grab;
 }
+.cloud-btn.dragging { cursor: grabbing; transition: none; }
 .cloud-btn:hover { transform: translateY(-4px) scale(1.03); }
 .cloud-btn.talking { animation: bob 2.6s ease-in-out infinite; }
 @keyframes bob {
@@ -165,18 +276,22 @@ onBeforeUnmount(() => {
 
 /* ---------- 提示气泡 ---------- */
 .tip-bubble {
-  max-width: 232px;
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  width: min(300px, calc(100vw - 28px));
   background: #fff;
   border: 1px solid #e6eef7;
   border-radius: 16px;
   padding: 11px 14px;
   box-shadow: 0 10px 28px rgba(120, 150, 190, 0.22);
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   cursor: pointer;
-  position: relative;
 }
+.tip-bubble.tip-left { left: 0; right: auto; }
+.tip-bubble.tip-left::after { left: 30px; right: auto; transform: rotate(135deg); }
 .tip-bubble::after {
   content: '';
   position: absolute;
@@ -189,7 +304,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid #e6eef7;
   transform: rotate(45deg);
 }
-.tip-text { font-size: 13px; line-height: 1.7; color: #334155; }
+.tip-text { flex: 1; min-width: 0; font-size: 13px; line-height: 1.6; color: #334155; }
 .tip-icon {
   font-size: 11px;
   line-height: 1.7;
@@ -202,6 +317,9 @@ onBeforeUnmount(() => {
 
 /* ---------- 问答面板 ---------- */
 .chat-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
   width: 364px;
   height: 560px;
   background: #fff;
@@ -212,6 +330,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
 }
+.chat-panel.panel-below { top: calc(100% + 12px); bottom: auto; }
 .panel-head {
   display: flex;
   align-items: center;
@@ -241,7 +360,7 @@ onBeforeUnmount(() => {
 
 @media (max-width: 768px) {
   .lingbao { right: 14px; bottom: 14px; }
-  .chat-panel { width: calc(100vw - 28px); height: 70vh; }
-  .tip-bubble { max-width: 200px; }
+  .chat-panel { width: calc(100vw - 28px); }
+  .tip-bubble { width: min(260px, calc(100vw - 28px)); }
 }
 </style>

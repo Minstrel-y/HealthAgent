@@ -106,6 +106,15 @@
                 <b v-if="selectedSystem"><em class="tag" :class="selectedSystem.status === 'unrated' ? 'none' : selectedSystem.status">{{ selectedSystemStatus }}</em></b>
                 <b v-else><em class="risk" :class="data.report ? data.report.risk_level : 'medium'">{{ riskText }}</em></b>
               </div>
+              <el-alert v-if="!selectedSystem && data.report" :title="doctorReviewTitle" :type="doctorReviewType" :closable="false" show-icon class="doctor-review-alert">
+                <template v-if="data.ai_review">
+                  <p><b>{{ data.ai_review.status === 'stale' ? '上次审核结论（对应旧版 AI 报告）：' : '医生审核结论：' }}</b>{{ data.ai_review.conclusion }}</p>
+                  <p v-if="data.ai_review.advice"><b>医生建议：</b>{{ data.ai_review.advice }}</p>
+                  <p v-if="data.ai_review.note"><b>审核说明：</b>{{ data.ai_review.note }}</p>
+                  <small>{{ data.ai_review.doctor_username }} · {{ data.ai_review.created_at }}</small>
+                </template>
+                <span v-else>AI 内容仅供参考，尚未有医生审核意见。</span>
+              </el-alert>
               <p class="fx-text">{{ selectedSystem ? systemRiskMessage : (data.report && data.report.summary ? data.report.summary : '本条记录还没有解读，可补生成；模型暂不可用时仍能查看本地规则。') }}</p>
               <span v-if="!selectedSystem && data.report?.source === 'local_rules'" class="muted">本地规则解读 · AI 服务暂不可用</span>
               <el-button v-if="aiConsent && (!data.report || data.report.source === 'local_rules')" size="small" type="primary" style="margin-top:10px;"
@@ -291,6 +300,13 @@ const genLoading = ref(false)
 
 const RISK_TEXT = { low: '本次指标未见明显偏离', medium: '有项目建议复核', high: '有项目偏离较明显' }
 const riskText = computed(() => !data.value.scorable_count ? '缺少可判读指标' : (data.value.report ? (data.value.report?.risk_label || RISK_TEXT[data.value.report?.risk_level] || '需结合报告') : '尚未评估'))
+const doctorReviewTitle = computed(() => {
+  const review = data.value.ai_review
+  if (!review) return '待医生审核 · AI 评定仅供参考'
+  if (review.status === 'stale') return '原审核已过期 · AI 报告已更新，等待医生重新审核'
+  return ({ accepted: '医生已审核并认可 AI 评定', revised: '医生已修正并确认评定', rejected: '医生不采纳 AI 评定' })[review.status] || '待医生审核'
+})
+const doctorReviewType = computed(() => ({ accepted: 'success', revised: 'success', rejected: 'warning', stale: 'warning' })[data.value.ai_review?.status] || 'info')
 
 // KPI 卡顶部状态色条
 const riskTone = computed(() => {

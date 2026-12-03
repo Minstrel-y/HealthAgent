@@ -101,6 +101,7 @@ export const staffApi = {
   patients: (q = '') => http.get('/staff/patients', { params: { q } }),
   records: (username) => http.get(`/staff/patients/${encodeURIComponent(username)}/records`),
   record: (id) => http.get(`/staff/records/${id}`),
+  reviewAIReport: (id, data) => http.post(`/staff/records/${id}/ai-review`, data),
   insights: (id) => http.get(`/staff/records/${id}/insights`),
   diagnoses: (id) => http.get(`/staff/records/${id}/diagnoses`),
   diagnose: (id, data) => http.post(`/staff/records/${id}/diagnoses`, data),

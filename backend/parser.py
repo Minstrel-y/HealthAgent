@@ -16,7 +16,8 @@ FIELD_KEYWORDS = {
     "ldl": r"(?<!高)低密度脂蛋白|LDL",
     "hdl": r"(?<!非)高密度脂蛋白|HDL",
     "hba1c": r"糖化血红蛋白|HbA1c|HbA1C",
-    "hgb": r"血红蛋白|HGB",
+    # 排除“糖化血红蛋白”中的“血红蛋白”，否则 HbA1c 数值会被重复误记为 HGB。
+    "hgb": r"(?<!糖化)血红蛋白|(?<![a-z])HGB(?![a-z])",
     "wbc": r"白细胞|WBC",
     "plt": r"血小板|PLT",
     "ast": r"AST|谷草转氨酶",
@@ -79,6 +80,25 @@ def parse_health_text(raw_text: str) -> dict:
         value = _first_num_after(text, keyword)
         if value is not None:
             data[field] = value
+    # 数字型 PDF 中常将结果和参考范围排在同一行。只取含指标名的原始行，
+    # 避免把相邻项目的范围错配过来；格式不明确则留空，由录入页人工核对。
+    references = {}
+    range_pattern = re.compile(r"(?P<lo>\d+(?:\.\d+)?)\s*(?:~|～|至|到|-|–|—)\s*(?P<hi>\d+(?:\.\d+)?)")
+    one_sided = re.compile(r"(?:<=|≤|<|不高于|小于|>=|≥|>|不低于|大于)\s*\d+(?:\.\d+)?")
+    for field, keyword in FIELD_KEYWORDS.items():
+        for line in (raw_text or "").splitlines():
+            if not re.search(keyword, line, re.I):
+                continue
+            match = range_pattern.search(line)
+            if match:
+                references[field] = f"{match.group('lo')}–{match.group('hi')}"
+                break
+            match = one_sided.search(line)
+            if match:
+                references[field] = match.group(0)
+                break
+    if references:
+        data["_metric_references"] = references
     # HCT 标准化输入为 L/L；报告写 42% 时换算为 0.42。
     # 局部降级解析只处理这一项明确的等价单位；其他单位不确定时应人工核对。
     if "hct" in data:

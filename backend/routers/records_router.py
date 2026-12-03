@@ -119,6 +119,7 @@ def record_metadata(parsed):
 def clean_parsed_result(parsed):
     """解析结果分为预设指标与非标准自定义指标，供用户核对。"""
     return {"metrics": clean_metrics(parsed),
+            "metric_references": clean_metric_references(parsed.get("_metric_references")),
             "custom_metrics": clean_custom_metrics(parsed.get("_custom_metrics"))}
 
 
@@ -175,7 +176,7 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
                 if any(key in local["metrics"] for key in METRIC_KEYS):
                     return {**local, "source": "pdf_text_local"}
             require_ai_consent(username)
-            metrics, custom = {}, []
+            metrics, custom, references = {}, [], {}
             page_errors = []
             images = llm.pdf_to_png_bytes(data, max_pages=2)
             if not images:
@@ -190,6 +191,7 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
                 # 不再因为每页识别不足 6 项而丢弃结果：合并前两页的检查项。
                 for key, value in parsed["metrics"].items():
                     metrics.setdefault(key, value)
+                references.update(parsed.get("metric_references") or {})
                 custom.extend(parsed["custom_metrics"])
             if not any(key in metrics for key in METRIC_KEYS) and not custom:
                 if page_errors and all(isinstance(exc, llm.LLMError) for exc in page_errors):
@@ -202,7 +204,8 @@ async def parse_file(file: UploadFile = File(...), username: str = Depends(curre
                 if name_unit not in seen:
                     seen.add(name_unit)
                     unique_custom.append(item)
-            return {"metrics": metrics, "custom_metrics": unique_custom, "source": "vision"}
+            return {"metrics": metrics, "metric_references": references,
+                    "custom_metrics": unique_custom, "source": "vision"}
         mime = "image/png" if name.endswith(".png") else "image/jpeg"
         require_ai_consent(username)
         parsed = clean_parsed_result(llm.ocr_image_base64(base64.b64encode(data).decode(), mime))
@@ -262,6 +265,7 @@ def list_records(username: str = Depends(current_user)):
         "score_label": score_name(score_or_none(r["parsed_data"])),
         **score_metadata(r["parsed_data"]),
         "has_report": r["report"] is not None,
+        "ai_review": db.record_ai_review(r["id"]),
         "report_source": (r["report"] or {}).get("source", "ai"),
         "risk_level": report_service.apply_screening_risk(r["report"], r["parsed_data"])["risk_level"] if r["report"] else None,
     } for r in records]
@@ -272,6 +276,7 @@ def get_record(record_id: int, username: str = Depends(current_user)):
     r = db.get_record(username, record_id)
     if not r:
         raise HTTPException(404, "记录不存在")
+    r["ai_review"] = db.record_ai_review(record_id)
     return r
 
 
@@ -379,6 +384,7 @@ def overview(username: str = Depends(current_user)):
         "bmi_delta": None if (prev_bmi is None or parsed.get("bmi") is None)
                      else round(parsed["bmi"] - prev_bmi, 1),
         "report": report_service.apply_screening_risk(latest["report"], parsed) if latest["report"] else None,
+        "ai_review": db.record_ai_review(latest["id"]),
         "raw_text": latest["raw_text"],
     }
 

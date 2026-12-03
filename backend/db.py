@@ -75,6 +75,21 @@ def init_db():
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_diagnoses_record ON diagnoses(record_id, created_at)")
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS record_ai_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+            doctor_username TEXT NOT NULL,
+            decision TEXT NOT NULL CHECK(decision IN ('accepted','revised','rejected')),
+            conclusion TEXT NOT NULL,
+            advice TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            report_hash TEXT NOT NULL,
+            report_snapshot TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_record_ai_reviews_record ON record_ai_reviews(record_id, id DESC)")
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS review_requests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             record_id INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
@@ -695,6 +710,76 @@ def list_diagnoses_for_record(record_id: int) -> list:
             "SELECT id, record_id, doctor_username, title, impression, advice, follow_up, created_at "
             "FROM diagnoses WHERE record_id=? ORDER BY id DESC", (record_id,)
         ).fetchall()]
+    finally:
+        conn.close()
+
+
+def record_ai_review(record_id: int) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute("""
+            SELECT v.*, r.report_json FROM record_ai_reviews v
+            JOIN records r ON r.id=v.record_id
+            WHERE v.record_id=? ORDER BY v.id DESC LIMIT 1
+        """, (record_id,)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        current_report = json.loads(item.pop("report_json") or "null")
+        item["report_snapshot"] = json.loads(item["report_snapshot"] or "null")
+        current_hash = hashlib.sha256(json.dumps(current_report, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        item["status"] = "stale" if current_hash != item["report_hash"] else item["decision"]
+        return item
+    finally:
+        conn.close()
+
+
+def record_ai_review_history(record_id: int) -> list:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT report_json FROM records WHERE id=?", (record_id,)).fetchone()
+        if not row:
+            return []
+        current_report = json.loads(row["report_json"] or "null")
+        current_hash = hashlib.sha256(json.dumps(current_report, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        rows = conn.execute("""
+            SELECT id, doctor_username, decision, conclusion, advice, note, report_hash, created_at
+            FROM record_ai_reviews WHERE record_id=? ORDER BY id DESC
+        """, (record_id,)).fetchall()
+        return [{**dict(item), "status": "stale" if item["report_hash"] != current_hash else item["decision"]}
+                for item in rows]
+    finally:
+        conn.close()
+
+
+def save_record_ai_review(record_id: int, doctor_username: str, data: dict) -> int:
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT report_json FROM records WHERE id=?", (record_id,)).fetchone()
+        if not row:
+            raise ValueError("体检记录不存在")
+        report = json.loads(row["report_json"] or "null")
+        if not report:
+            raise ValueError("该报告尚无 AI 评定，暂不能审核")
+        snapshot = json.dumps(report, ensure_ascii=False, sort_keys=True)
+        report_hash = hashlib.sha256(snapshot.encode()).hexdigest()
+        now = datetime.now().isoformat(timespec="seconds")
+        cur = conn.execute("""
+            INSERT INTO record_ai_reviews(record_id, doctor_username, decision, conclusion, advice,
+                                          note, report_hash, report_snapshot, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (record_id, doctor_username, data["decision"], data["conclusion"],
+              data.get("advice", ""), data.get("note", ""), report_hash, snapshot, now))
+        conn.execute("""
+            INSERT INTO audit_logs(actor_username, action, target_username, record_id, created_at)
+            SELECT ?, ?, username, id, ? FROM records WHERE id=?
+        """, (doctor_username, f"doctor.ai_review.{data['decision']}", now, record_id))
+        conn.commit()
+        return cur.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

@@ -126,7 +126,7 @@ _METRIC_HINT = "；".join(
 )
 
 EXTRACT_SYSTEM_PROMPT = f"""你是体检报告信息抽取助手。只输出 JSON，不要其他文字。
-JSON 示例结构：{{"sex":"男或女","age":数字,"height_cm":数字,"weight_kg":数字,{_JSON_FIELDS},"additional_metrics":[{{"name":"报告原文的项目名称","value":数字,"unit":"原始单位","reference":"原文参考范围"}}]}}
+JSON 示例结构：{{"sex":"男或女","age":数字,"height_cm":数字,"weight_kg":数字,{_JSON_FIELDS},"metric_references":{{"hba1c":"报告原文参考范围"}},"additional_metrics":[{{"name":"报告原文的项目名称","value":数字,"unit":"原始单位","reference":"原文参考范围"}}]}}
 已知字段：{_METRIC_HINT}；height_cm 身高厘米、weight_kg 体重公斤。
 规则：
 1. 只抽原文确实出现的项目和数值；没有的填 null。不得推测或杜撰。
@@ -134,13 +134,17 @@ JSON 示例结构：{{"sex":"男或女","age":数字,"height_cm":数字,"weight_
 3. sbp 为收缩压/高压，dbp 为舒张压/低压；不同检测方法的类似指标不可混淆。
 4. 不在已知字段中的**数值类**项目只放 additional_metrics，保留中文原名、数值、单位和参考范围（没有则留空）；不要自造英文 key。
 5. 定性结果、影像描述不要放 additional_metrics；不要拿参考区间数字当成检测值。
-6. 同一项目只出现一次，输出标准 JSON。"""
+6. 已知标准字段的参考范围只放 metric_references，键用标准字段名；必须是报告明确印出的范围，不得套用或猜测。未知项目的参考范围放该项目 additional_metrics.reference。
+7. 严格区分“糖化血红蛋白 HbA1c”（% 或 mmol/mol）与“血红蛋白 HGB”（g/L）；不得把同一数值同时赋给二者。HGB 数值须确认单位与报告项目行对应；无法确认时不要填入 HGB。
+8. 同一项目只出现一次，输出标准 JSON。"""
 
 OCR_PROMPT = (
     "读取这张体检报告图片，只输出 JSON，不要其他文字：\n"
-    '{"sex":"男或女","age":数字,"height_cm":数字,"weight_kg":数字,' + _JSON_FIELDS + ',"additional_metrics":[{"name":"项目原名","value":数字,"unit":"原始单位","reference":"原文参考范围"}]}\n'
+    '{"sex":"男或女","age":数字,"height_cm":数字,"weight_kg":数字,' + _JSON_FIELDS + ',"metric_references":{"hba1c":"报告原文参考范围"},"additional_metrics":[{"name":"项目原名","value":数字,"unit":"原始单位","reference":"原文参考范围"}]}\n'
     "只提取确实看清的患者结果，没有填 null，不要把参考范围当成检测值。"
     "标准字段的数值必须匹配指标库给定单位，不匹配则放到 additional_metrics 保留原单位与原数值，禁止自行换算。"
+    "已知字段的原报告参考范围只放 metric_references，禁止自行猜测参考范围。"
+    "严格区分糖化血红蛋白HbA1c（%或mmol/mol）与血红蛋白HGB（g/L），不要把同一个数值同时填入两项；HGB单位或项目行不清晰时不填。"
     "不在字段列表中的数值类项目放 additional_metrics，保留中文项目名/单位/参考范围；定性结果、影像文本不要放数组；勿重复已知项目。"
 )
 
@@ -176,6 +180,7 @@ def _additional_metrics(raw_items, source_text="") -> list:
 def _normalize_metrics(raw: dict, source_text: str = "") -> dict:
     """归一化 + 防幻觉：数值必须在原文找得到，否则丢弃。"""
     out = {}
+    suspect_metrics = []
     if raw.get("sex") in ("男", "女"):
         if not source_text or raw["sex"] in source_text:
             out["sex"] = "male" if raw["sex"] == "男" else "female"
@@ -198,14 +203,36 @@ def _normalize_metrics(raw: dict, source_text: str = "") -> dict:
             variants = {f"{num:g}", f"{num:.1f}", f"{num:.2f}", str(int(num)) if num == int(num) else ""}
             if not any(v and v in source_text for v in variants):
                 continue
+        # HGB 在本系统中统一用 g/L。超出可核对的数量级时隔离保留，避免误当贫血结论。
+        if field == "hgb" and not 30 <= num <= 250:
+            suspect_metrics.append({"name": "血红蛋白 HGB（识别结果待核对）", "value": round(num, 4),
+                                    "unit": "原单位待核对", "reference": "请核对原报告项目行和单位"})
+            continue
         out[field] = round(num, 4)
+
+    references = raw.get("metric_references")
+    if isinstance(references, dict):
+        clean_refs = {}
+        for key, value in references.items():
+            key = _METRIC_ALIASES.get(str(key), str(key))
+            value = str(value or "").strip()[:100]
+            if key not in METRICS or not value or not re.search(r"\d", value):
+                continue
+            if source_text:
+                nums = re.findall(r"\d+(?:\.\d+)?", value)
+                if any(n not in source_text for n in nums):
+                    continue
+            clean_refs[key] = value
+        if clean_refs:
+            out["_metric_references"] = clean_refs
 
     # 未收录的项目走独立结构，不当作指标库内的已判读指标。
     custom = _additional_metrics(raw.get("additional_metrics"), source_text)
+    custom.extend(suspect_metrics)
     # 兼容旧模型响应：未收录的英文数值 key 仍作为「未判读」项目保留。
     extra_old = []
     for key, value in raw.items():
-        if key in _METRIC_ALIASES or key in ("sex", "age", "additional_metrics"):
+        if key in _METRIC_ALIASES or key in ("sex", "age", "additional_metrics", "metric_references"):
             continue
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,23}", str(key)):
             continue
@@ -333,10 +360,12 @@ REPORT_SYSTEM_PROMPT = """你是健康体检AI分析助手。系统已完成指�
 
 要求：
 1. departments 只覆盖用户实际有指标的科室，科室名必须从给定列表中选择。
-2. risk_level 依据异常项数量与程度判断。
-3. 建议具体可执行（饮食、运动、复查项目与时间），不要空话。
-4. 标为「未判读」的自定义项目没有经过参考区间核验：不得给它判定偏高、偏低、正常或由此推断疾病，只能建议结合原报告咨询医生。
-5. 你输出的内容仅为健康科普参考，不能替代执业医师诊断——请在 advice 中体现需要就医的情形。"""
+2. 每项数值及括号内的本地判读标签均为唯一事实依据；不得更改数值、单位、状态或补造年龄、性别、腰围、影像、尿检等未列出的结果。
+3. 已提供性别时不得说性别缺失；某项参考范围缺失时只说该项未判读，不得把它与其他项目混为一谈。
+4. risk_level 由系统本地规则计算，模型可忽略该字段，服务端会覆盖；不得仅凭单项未判读抬高风险。
+5. 建议具体、保守、可执行；不得擅自给药物建议、诊断或没有依据的复查期限。
+6. 标为「未判读」的项目没有经过参考区间核验：不得给它判定偏高、偏低、正常或由此推断疾病，只能建议结合原报告咨询医生。
+7. 你输出的内容仅为健康科普参考，不能替代执业医师诊断。"""
 
 
 def generate_report(parsed: dict, history_text: str, extra_text: str = "") -> dict:
@@ -380,8 +409,7 @@ def ask_question(question: str, report_context: str, history_text: str) -> str:
 TREND_SYSTEM_PROMPT = (
     "你是健康数据分析助手。只输出 JSON，不要其他文字："
     '{"trend":"整体健康趋势总结，150字以内，描述各指标变化方向与风险走向",'
-    '"impact":"综合影响分析，150字以内，说明多项指标联合起来对身体的整体影响与关联",'
-    '"advice":["具体可执行的运动或作息建议，每条一句话，3~5条，要具体到频率和时长"]}'
+    '"impact":"综合影响分析，150字以内，只描述已提供指标之间可支持的关联；不得生成运动、饮食或作息建议"}'
 )
 
 

@@ -188,6 +188,62 @@
             </div>
           </section>
 
+          <section v-if="!isAdmin && selectedRecord.report && ['dashboard', 'reports'].includes(section)" class="card ai-review-card">
+            <div class="flex-between">
+              <div>
+                <div class="staff-section-title">AI 评定审核</div>
+                <p class="hint">AI 内容仅供参考；请结合原始报告与指标，由医生确认最终意见。</p>
+              </div>
+              <el-tag :type="aiReviewTagType" effect="plain">{{ aiReviewStatusText }}</el-tag>
+            </div>
+            <div class="ai-review-source">
+              <b>{{ selectedRecord.report.source === 'local_rules' ? '规则评定' : 'AI 评定' }}</b>
+              <p>{{ selectedRecord.report.summary || '该报告没有摘要内容。' }}</p>
+              <ul v-if="selectedRecord.report.departments?.length">
+                <li v-for="(item, index) in selectedRecord.report.departments" :key="index"><b>{{ item.name }}：</b>{{ item.comment }}</li>
+              </ul>
+            </div>
+            <div v-if="selectedRecord.ai_review" class="ai-review-result">
+              <div class="hint">最近审核：{{ selectedRecord.ai_review.doctor_username }} · {{ selectedRecord.ai_review.created_at }}</div>
+              <p><b>医生结论：</b>{{ selectedRecord.ai_review.conclusion }}</p>
+              <p v-if="selectedRecord.ai_review.advice"><b>医生建议：</b>{{ selectedRecord.ai_review.advice }}</p>
+              <p v-if="selectedRecord.ai_review.note"><b>审核说明：</b>{{ selectedRecord.ai_review.note }}</p>
+            </div>
+            <el-collapse v-if="selectedRecord.ai_review_history?.length > 1" class="ai-review-history">
+              <el-collapse-item title="审核版本记录">
+                <div v-for="item in selectedRecord.ai_review_history" :key="item.id" class="ai-review-history-item">
+                  <b>{{ aiReviewDecisionText[item.decision] }}</b>
+                  <el-tag size="small" :type="item.status === 'stale' ? 'warning' : 'success'">{{ item.status === 'stale' ? '已过期' : '对应当前报告' }}</el-tag>
+                  <span class="hint">{{ item.doctor_username }} · {{ item.created_at }}</span>
+                  <p>{{ item.conclusion }}</p>
+                </div>
+              </el-collapse-item>
+            </el-collapse>
+            <el-form label-position="top" class="ai-review-form">
+              <el-form-item label="审核结果">
+                <el-radio-group v-model="aiReviewForm.decision">
+                  <el-radio-button value="accepted">认可评定</el-radio-button>
+                  <el-radio-button value="revised">修正后确认</el-radio-button>
+                  <el-radio-button value="rejected">不采纳评定</el-radio-button>
+                </el-radio-group>
+              </el-form-item>
+              <el-form-item label="医生结论（提交后作为本报告的医生审核意见）">
+                <el-input v-model.trim="aiReviewForm.conclusion" type="textarea" :rows="3" maxlength="4000" show-word-limit
+                          placeholder="请填写医生确认后的结论；认可 AI 时也需由医生确认表述" />
+              </el-form-item>
+              <el-form-item label="医生建议（选填）">
+                <el-input v-model.trim="aiReviewForm.advice" type="textarea" :rows="2" maxlength="4000" show-word-limit />
+              </el-form-item>
+              <el-form-item label="审核说明（选填）">
+                <el-input v-model.trim="aiReviewForm.note" type="textarea" :rows="2" maxlength="2000" show-word-limit
+                          placeholder="可说明修正原因、需要补充的检查或未采纳原因" />
+              </el-form-item>
+              <el-button type="primary" :loading="savingAIReview" @click="submitAIReview">
+                {{ selectedRecord.ai_review ? '提交新审核版本' : '提交审核意见' }}
+              </el-button>
+            </el-form>
+          </section>
+
           <section v-if="!isAdmin && ['reports', 'dashboard'].includes(section)" class="card">
             <div class="staff-section-title">{{ isAdmin ? '已有医生诊断（只读）' : '医生诊断与复查意见' }}</div>
             <el-alert v-if="!isAdmin" title="此处保存的是人工填写的医生意见，不会更改原始体检指标。开发阶段账号资质未核验。"
@@ -309,6 +365,15 @@ let trendChart = null
 const resizeTrend = () => trendChart?.resize()
 const trendRows = computed(() => records.value.slice().reverse().filter(r => typeof r.parsed_data?.[trendMetric.value] === 'number').map(r => ({date: r.record_time, value: r.parsed_data[trendMetric.value]})))
 const saving = ref(false)
+const savingAIReview = ref(false)
+const aiReviewForm = reactive({ decision: '', conclusion: '', advice: '', note: '' })
+const aiReviewStatusText = computed(() => {
+  const review = selectedRecord.value?.ai_review
+  if (!review) return '待医生审核'
+  return ({ accepted: '医生已认可', revised: '医生已修正并确认', rejected: '医生未采纳', stale: '审核已过期' })[review.status] || '待医生审核'
+})
+const aiReviewTagType = computed(() => ({ accepted: 'success', revised: 'success', rejected: 'danger', stale: 'warning' })[selectedRecord.value?.ai_review?.status] || 'warning')
+const aiReviewDecisionText = { accepted: '认可评定', revised: '修正后确认', rejected: '不采纳评定' }
 const editorVisible = ref(false)
 const editRows = ref([])
 const editCustom = ref([])
@@ -324,7 +389,9 @@ const auditActionText = (action) => ({
   'admin.change_role': '调整账号角色', 'admin.generate_report': '生成 AI 解读',
   'admin.generate_local_report': '生成本地解读',
   'doctor.add_diagnosis': '提交医生意见', 'doctor.claim_review': '医生接单',
-  'doctor.complete_review': '回复解读申请', 'demo.seed_review_workflow': '导入演示样例'
+  'doctor.complete_review': '回复解读申请', 'demo.seed_review_workflow': '导入演示样例',
+  'doctor.ai_review.accepted': '医生认可 AI 评定', 'doctor.ai_review.revised': '医生修正 AI 评定',
+  'doctor.ai_review.rejected': '医生不采纳 AI 评定'
 })[action] || action
 const maskPhone = (phone) => phone ? `${phone.slice(0, 3)}****${phone.slice(-4)}` : '未绑定'
 const metricOptions = computed(() => [
@@ -392,8 +459,8 @@ const metricRows = computed(() => {
   const data = selectedRecord.value?.parsed_data || {}
   const rows = Object.entries(data)
     .filter(([k,v]) => !k.startsWith('_') && !['age','sex'].includes(k) && typeof v === 'number')
-    .map(([k,v]) => ({ name: metricName(k), value: v, unit: catalog.value.find(x => x.key === k)?.unit || '', reference: '按本地规则库判读' }))
-  return [...rows, ...(data._custom_metrics || []).map(x => ({ name: x.name, value: x.value, unit: x.unit, reference: x.reference || '未判读' }))]
+    .map(([k,v]) => ({ name: metricName(k), value: v, unit: catalog.value.find(x => x.key === k)?.unit || '', reference: selectedRecord.value?.reference_ranges?.[k] || '原报告未提供参考范围' }))
+  return [...rows, ...(data._custom_metrics || []).map(x => ({ name: x.name, value: x.value, unit: x.unit, reference: x.reference || '原报告未提供参考范围' }))]
 })
 const historyDiffRows = computed(() => {
   if (!selectedRecord.value) return []
@@ -516,9 +583,32 @@ async function selectRecord(record) {
     const result = await staffApi.record(record.id)
     if (selectedUser.value !== result.username) return
     selectedRecord.value = result
+    Object.assign(aiReviewForm, result.ai_review ? {
+      decision: result.ai_review.decision,
+      conclusion: result.ai_review.conclusion,
+      advice: result.ai_review.advice || '',
+      note: result.ai_review.note || ''
+    } : { decision: '', conclusion: '', advice: '', note: '' })
     activeReview.value = null
     await loadDiagnoses()
   } catch { /* 接口拦截器已提示错误 */ }
+}
+async function submitAIReview() {
+  if (savingAIReview.value || !selectedRecord.value || isAdmin.value) return
+  if (!aiReviewForm.decision) { ElMessage.warning('请选择审核结果'); return }
+  if (aiReviewForm.conclusion.trim().length < 2) { ElMessage.warning('医生结论至少填写2个字'); return }
+  savingAIReview.value = true
+  try {
+    await staffApi.reviewAIReport(selectedRecord.value.id, {
+      decision: aiReviewForm.decision,
+      conclusion: aiReviewForm.conclusion.trim(),
+      advice: aiReviewForm.advice.trim(),
+      note: aiReviewForm.note.trim()
+    })
+    await selectRecord(selectedRecord.value)
+    ElMessage.success('审核意见已保存，用户端可查看审核状态与医生结论')
+  } catch { /* 接口拦截器已提示错误 */ }
+  finally { savingAIReview.value = false }
 }
 async function loadDiagnoses() {
   if (!selectedRecord.value) return
@@ -696,6 +786,17 @@ watch([trendMetric, trendRows, () => section.value, selectedUser], async () => {
 .active-review { border:1px solid #a5f3fc;background:#ecfeff;border-radius:10px;padding:14px;margin:14px 0;line-height:1.7; }
 .active-review p { margin:6px 0 0; }
 .review-comparison { margin-top:18px; }
+.ai-review-card { border-color:#bfdbfe; }
+.ai-review-source { padding:14px 16px; border-radius:10px; background:#f8fafc; line-height:1.75; }
+.ai-review-source p { margin:6px 0; white-space:pre-wrap; }
+.ai-review-source ul { margin:6px 0 0; padding-left:20px; }
+.ai-review-result { margin:14px 0; padding:12px 14px; border:1px solid #bbf7d0; border-radius:10px; background:#f0fdf4; line-height:1.7; }
+.ai-review-result p { margin:6px 0 0; white-space:pre-wrap; }
+.ai-review-form { margin-top:16px; }
+.ai-review-history { margin-top:12px; }
+.ai-review-history-item { padding:10px 0; border-bottom:1px solid #e2e8f0; }
+.ai-review-history-item .hint { margin-left:10px; }
+.ai-review-history-item p { margin:6px 0 0; white-space:pre-wrap; }
 .review-comparison > b { display:block;margin-bottom:8px; }
 .review-comparison .hint { margin:8px 0 0; }
 .user-management { margin:0; }
