@@ -16,6 +16,13 @@
           </div>
           <el-button size="small" :loading="loading" @click="load">刷新数据</el-button>
         </div>
+        <el-alert v-if="!data.scorable_count && unmappedItems.length" type="info" :closable="false"
+                  title="图片已识别并保存，但本次项目暂未纳入自动判读规则">
+          <template #default>
+            <span>已识别 {{ unmappedItems.length }} 项。系统保留原始数值供查看，不自动判断正常或异常。</span>
+            <el-button size="small" @click="jumpDept(unmappedDepartment)">查看已识别项目</el-button>
+          </template>
+        </el-alert>
 
         <!-- 第一屏：渐变舞台（同心圆环装饰）+ 左卡片列 / 中央全息人体 / 右卡片列 -->
         <div class="hero-zone">
@@ -222,7 +229,7 @@
               <i class="sys-dot" :style="{ background: barColor(sys.status) }"></i>{{ sys.label }}
               <small>{{ sys.measured ? sys.measured : '—' }}</small>
             </button>
-            <button v-if="unmappedItems.length" class="sys-chip" type="button" @click="jumpDept('其他指标')">
+            <button v-if="unmappedItems.length" class="sys-chip" type="button" @click="jumpDept(unmappedDepartment)">
               其他未绑定部位的指标 <small>{{ unmappedItems.length }}</small>
             </button>
           </div>
@@ -250,6 +257,7 @@
                     <span class="muted">{{ it.value }}<span v-if="it.unit"> {{ it.unit }}</span></span>
                     <span><em class="tag" :class="it.status">{{ it.status_label }}</em></span>
                   </div>
+                  <p v-if="d.note" class="muted" style="margin:10px 0 0;">{{ d.note }}</p>
                   <div v-if="d.comment" class="muted" style="margin-top:12px;line-height:1.75;">{{ d.comment }}</div>
                   <ul v-if="d.advice && d.advice.length" style="margin:10px 0 0 18px;padding:0;">
                     <li v-for="(a, i) in d.advice" :key="i" style="line-height:1.8;">{{ a }}</li>
@@ -310,7 +318,7 @@ const mergedDepartments = computed(() => {
   const comments = {}
   for (const d of data.value.report?.departments || []) comments[d.name] = d
   return (data.value.departments || []).map((d) => {
-    const abnormal = d.items.filter((it) => it.status === 'warning' || it.status === 'danger').length
+    const abnormal = d.items.filter((it) => (it.known !== false || it.reference_based) && ['warning', 'danger', 'low'].includes(it.status)).length
     return {
       ...d,
       abnormal,
@@ -330,6 +338,10 @@ const currentSystemItems = computed(() => selectedSystem.value?.items || [])
 const selectedMetric = computed(() => currentSystemItems.value.find(i => i.key === selectedMetricKey.value) || null)
 const activeSignalItems = computed(() => selectedSystem.value ? currentSystemItems.value : allItems.value)
 const unmappedItems = computed(() => allItems.value.filter(i => !systemForItem(i)))
+const unmappedDepartment = computed(() => {
+  const group = (data.value.departments || []).find(d => d.items?.some(i => !systemForItem(i)))
+  return group?.name || '其他指标'
+})
 const selectedSystemStatus = computed(() => {
   const s = selectedSystem.value
   if (!s) return ''
@@ -347,9 +359,9 @@ const systemRiskMessage = computed(() => {
 })
 const currentAbnormal = computed(() => selectedSystem.value
   ? selectedSystem.value.abnormal
-  : allItems.value.filter(i => i.known !== false && ['warning', 'danger', 'low'].includes(i.status)).length)
+  : allItems.value.filter(i => (i.known !== false || i.reference_based) && ['warning', 'danger', 'low'].includes(i.status)).length)
 const currentSignalHint = computed(() => {
-  const known = activeSignalItems.value.filter(i => i.known !== false && i.status !== 'none')
+  const known = activeSignalItems.value.filter(i => (i.known !== false || i.reference_based) && i.status !== 'none')
   if (!known.length) return '无可判读指标'
   return currentAbnormal.value ? '建议关注' : '已判读部分未见异常'
 })
@@ -425,6 +437,7 @@ const metricHistory = computed(() => {
 const metricReference = computed(() => {
   const it = selectedMetric.value
   if (!it) return ''
+  if (it.reference_based) return `按本次报告所附参考范围比较：${it.reference}。不等同于疾病诊断。`
   if (it.reference) return `本次报告参考范围：${it.reference}`
   if (it.known === false || it.status === 'none') return '未收录本地参考区间，请以原检验报告为准。'
   if (['uric_acid', 'creatinine', 'hgb', 'ggt'].includes(it.key)) return '参考区间与性别等有关，具体以原检验报告为准。'
@@ -435,6 +448,7 @@ const metricReference = computed(() => {
 const metricDetailSummary = computed(() => {
   const it = selectedMetric.value
   if (!it) return ''
+  if (it.reference_based) return `识别值${it.status_label}。仅按该报告给出的参考范围对照，不构成疾病判断。`
   if (it.known === false || it.status === 'none') return '该项目尚未纳入本地规则库，仅显示原始检查值；不能自动判断是否正常。'
   if (it.status === 'normal') return '本次数值在系统参考范围内。单项数值正常不代表相应器官或系统不存在其他问题。'
   return activeRule.value?.summary || '已发现本地规则标注的异常状态，具体原因需结合症状、参考区间及医生判断。'
@@ -504,7 +518,7 @@ function smoothPath(pts) {
 
 const signalPts = computed(() => {
   // 未判读的指标没有有效的标准化偏差，不得画进异常信号曲线。
-  const items = activeSignalItems.value.filter(it => it.known !== false && it.status !== 'none')
+  const items = activeSignalItems.value.filter(it => (it.known !== false || it.reference_based) && it.status !== 'none')
   if (!items.length) return []
   const W = 240, H = 64, padX = 6, padY = 8
   const n = items.length
@@ -534,7 +548,8 @@ const signalPeak = computed(() => {
 const abnormalCountColor = computed(() => (currentAbnormal.value === 0 ? 'var(--ok)' : currentAbnormal.value <= 2 ? 'var(--warn)' : 'var(--danger)'))
 
 const jumpDept = (name) => {
-  if (!openDepts.value.includes(name)) openDepts.value = [...openDepts.value, name]
+  const target = mergedDepartments.value.some(d => d.name === name) ? name : unmappedDepartment.value
+  if (!openDepts.value.includes(target)) openDepts.value = [...openDepts.value, target]
   document.getElementById('dept-sec')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 

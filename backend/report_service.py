@@ -10,21 +10,21 @@ logger = logging.getLogger(__name__)
 def _local_report(parsed: dict) -> dict:
     groups = build_departments(parsed)
     known = [item for group in groups for item in group["items"]
-             if item.get("known", True) and item["status"] != "none"]
+             if (item.get("known", True) or item.get("reference_based")) and item["status"] != "none"]
     abnormal = [item for item in known if item["status"] in ("low", "warning", "danger")]
     if known:
-        summary = (f"本次有 {len(known)} 项指标可按本地参考区间判读，"
-                   f"其中 {len(abnormal)} 项提示异常。请结合原报告参考范围核对；单次结果不能作为诊断依据。")
+        summary = (f"本次有 {len(known)} 项指标可与可用参考范围对照，"
+                   f"其中 {len(abnormal)} 项超出所用参考范围。单次结果不能作为诊断依据。")
     else:
         summary = "本次指标暂无可用的自动判读参考区间，请结合原报告咨询医生。"
 
     departments = []
     for group in groups:
-        items = [item for item in group["items"] if item.get("known", True)]
+        items = [item for item in group["items"] if item.get("known", True) or item.get("reference_based")]
         flagged = [item for item in items if item["status"] in ("low", "warning", "danger")]
         if flagged:
             detail = "；".join(f"{item['name']}：{item['status_label']}" for item in flagged)
-            comment = f"本地参考区间提示：{detail}。"
+            comment = f"参考范围对照提示：{detail}。该提示不构成疾病诊断。"
             advice = ["请核对报告原文的参考范围，按医嘱复查；如有不适请及时就医。"]
         elif items and any(item["status"] != "none" for item in items):
             comment = "本组可判读指标未见异常。"
@@ -45,11 +45,12 @@ def _local_report(parsed: dict) -> dict:
     }
 
 
-def _apply_screening_risk(report: dict, parsed: dict) -> dict:
+def apply_screening_risk(report: dict | None, parsed: dict) -> dict:
     """模型不能决定风险等级；使用本地筛查状态，并统一为非诊断文案。"""
+    report = dict(report or {})
     groups = build_departments(parsed)
     statuses = [item["status"] for group in groups for item in group["items"]
-                if item.get("known", True) and item["status"] != "none"]
+                if (item.get("known", True) or item.get("reference_based")) and item["status"] != "none"]
     abnormal = [status for status in statuses if status in ("low", "warning", "danger")]
     level = "high" if "danger" in abnormal else "medium" if abnormal else "low"
     report["risk_level"] = level
@@ -71,7 +72,7 @@ def generate_report(parsed: dict, history_text: str, extra_text: str = "") -> tu
     try:
         report = llm.generate_report(parsed, history_text, extra_text=extra_text)
         report["source"] = "ai"
-        return _apply_screening_risk(report, parsed), None
+        return apply_screening_risk(report, parsed), None
     except Exception as exc:
         logger.warning("AI report generation failed; using local rules: %s", exc)
         return _local_report(parsed), "AI 服务暂不可用，已生成本地规则解读"

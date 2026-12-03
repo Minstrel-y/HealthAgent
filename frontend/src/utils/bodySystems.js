@@ -32,6 +32,7 @@ const GROUP_ALIAS = { kidney_l: 'kidney', kidney_r: 'kidney' }
 const SEVERITY = { none: 0, normal: 1, low: 2, warning: 3, danger: 4 }
 
 export function systemForItem(item) {
+  if (item?.reference_based && /尿|泌尿|urine|sg|rbcu|wbcu/i.test(item.name || '')) return 'kidney'
   const mappedKey = METRIC_SYSTEM[item?.key]
   if (mappedKey) return mappedKey
   // 将旧版后端双肾锚点统一归入一个肾功能入口。
@@ -54,9 +55,9 @@ export function buildSystemViews(departments = []) {
   }
   for (const system of systems) {
     system.measured = system.items.length
-    system.abnormal = system.items.filter(i => ['danger', 'warning', 'low'].includes(i.status) && i.known !== false).length
-    system.unrated = system.items.filter(i => i.status === 'none' || i.known === false).length
-    const known = system.items.filter(i => i.known !== false && SEVERITY[i.status] > 0)
+    system.abnormal = system.items.filter(i => ['danger', 'warning', 'low'].includes(i.status) && (i.known !== false || i.reference_based)).length
+    system.unrated = system.items.filter(i => i.status === 'none' || (i.known === false && !i.reference_based)).length
+    const known = system.items.filter(i => (i.known !== false || i.reference_based) && SEVERITY[i.status] > 0)
     if (known.length) {
       system.status = known.reduce((status, i) => SEVERITY[i.status] > SEVERITY[status] ? i.status : status, 'normal')
     } else if (system.items.length) {

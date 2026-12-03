@@ -253,7 +253,7 @@ def list_records(username: str = Depends(current_user)):
         **score_metadata(r["parsed_data"]),
         "has_report": r["report"] is not None,
         "report_source": (r["report"] or {}).get("source", "ai"),
-        "risk_level": (r["report"] or {}).get("risk_level"),
+        "risk_level": report_service.apply_screening_risk(r["report"], r["parsed_data"])["risk_level"] if r["report"] else None,
     } for r in records]
 
 
@@ -367,7 +367,7 @@ def overview(username: str = Depends(current_user)):
         "score_delta": None if prev_score is None or score is None else score - prev_score,
         "bmi_delta": None if (prev_bmi is None or parsed.get("bmi") is None)
                      else round(parsed["bmi"] - prev_bmi, 1),
-        "report": latest["report"],
+        "report": report_service.apply_screening_risk(latest["report"], parsed) if latest["report"] else None,
         "raw_text": latest["raw_text"],
     }
 

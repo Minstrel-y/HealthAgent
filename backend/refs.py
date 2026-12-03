@@ -4,6 +4,8 @@
 模型只负责"解读"和"建议"，不负责"判读"。
 """
 
+import re
+
 METRICS = {
     # --- 基础体格 ---
     "bmi":          {"name": "BMI",           "unit": "kg/m²",  "low": 18.5, "high": 23.99, "warn_high": 27.99,
@@ -115,7 +117,7 @@ SEX_RANGES = {
     "rbc":        {"male": (4.3, 5.8), "female": (3.8, 5.1)},
 }
 # 全国统一且适用条件已知的判读项目；其余项目必须由检验报告提供参考区间。
-for _key in ("uric_acid", "creatinine", "hgb", "ggt", "alt", "ast", "tbill", "pa", "hct", "rbc",
+for _key in ("uric_acid", "creatinine", "ggt", "alt", "ast", "tbill", "pa", "hct", "rbc",
              "tp", "alb", "alp", "beta2_mg", "ldh", "mcv", "mchc", "mch", "ft3", "ft4", "dbil", "tba", "che", "ibil"):
     METRICS[_key]["requires_lab_range"] = True
     METRICS[_key]["low"] = None
@@ -294,6 +296,37 @@ def anchor_of(key: str):
 NON_METRIC_KEYS = {"sex", "age", "height", "weight", "height_cm", "weight_kg"}
 
 
+def _custom_reference_status(value, reference):
+    """仅比较 OCR/用户录入的数值与同一份报告给出的数值区间，不赋予医学含义。"""
+    text = str(reference or "").replace("，", ",").strip()
+    numbers = re.findall(r"[-+]?\d+(?:\.\d+)?", text)
+    if len(numbers) >= 2 and re.search(r"(?:~|～|至|到|-|—)", text):
+        low, high = map(float, numbers[:2])
+        if low > high:
+            low, high = high, low
+        if value < low:
+            return "warning", "低于报告范围"
+        if value > high:
+            return "warning", "高于报告范围"
+        return "normal", "在报告范围内"
+    if len(numbers) == 1 and re.search(r"(?:<=|≤|<|不高于|小于)", text):
+        limit = float(numbers[0])
+        return ("warning", "高于报告范围") if value > limit else ("normal", "在报告范围内")
+    if len(numbers) == 1 and re.search(r"(?:>=|≥|>|不低于|大于)", text):
+        limit = float(numbers[0])
+        return ("warning", "低于报告范围") if value < limit else ("normal", "在报告范围内")
+    return "none", "未判读"
+
+
+def _custom_department(items):
+    names = " ".join(str(item.get("name", "")) for item in items).lower()
+    if any(token in names for token in ("尿", "urine", "sg", "wbcu", "rbcu", "pcast", "uncx")):
+        return "尿常规"
+    if any(token in names for token in ("便", "粪", "fecal", "stool", "ob")):
+        return "粪便常规"
+    return OTHER_DEPT
+
+
 def _item(k: str, v, sex: str, parsed: dict = None) -> dict:
     """单个指标条目；指标库里没登记的项也会保留（标注"未判读"，只显示原始值）。"""
     meta = METRICS.get(k, {})
@@ -351,17 +384,22 @@ def build_departments(parsed: dict):
         rest.sort(key=lambda k: order.get(metric_status(k, parsed[k], sex, parsed) if k in METRICS else "none", 4))
         other_items.extend(_item(k, parsed[k], sex, parsed) for k in rest)
 
-    # 自定义指标的名字、单位、参考范围随记录保存，但不进行医学状态推断。
+    # 自定义项目按报告所附范围做原值比较；不代表已纳入通用医学判读规则。
+    custom_items = []
     for i, custom in enumerate(parsed.get("_custom_metrics") or []):
         if not isinstance(custom, dict) or not isinstance(custom.get("value"), (int, float)):
             continue
-        other_items.append({
+        status, status_label = _custom_reference_status(custom["value"], custom.get("reference"))
+        custom_items.append({
             "key": f"custom_{i}", "name": custom.get("name", "其他指标"),
             "value": custom["value"], "unit": custom.get("unit", ""),
             "reference": custom.get("reference", ""),
-            "status": "none", "status_label": "未判读", "dev": 0.0,
-            "anchor": None, "known": False,
+            "status": status, "status_label": status_label, "dev": 0.0,
+            "anchor": None, "known": False, "reference_based": status != "none",
         })
+    if custom_items:
+        groups.append({"name": _custom_department(parsed.get("_custom_metrics") or []), "items": custom_items,
+                       "note": "仅比较本次识别值与原报告所附参考范围；该比较不等同于临床判读。"})
     if other_items:
         groups.append({"name": OTHER_DEPT, "items": other_items})
     return groups
@@ -369,9 +407,12 @@ def build_departments(parsed: dict):
 
 def count_abnormal(parsed: dict) -> int:
     sex = parsed.get("sex", "unknown")
-    return sum(1 for k, v in parsed.items()
+    standard = sum(1 for k, v in parsed.items()
                if k in METRICS and isinstance(v, (int, float))
                and metric_status(k, v, sex, parsed) in ("warning", "danger"))
+    custom = sum(1 for item in _custom_items(parsed)
+                 if item["status"] in ("warning", "danger"))
+    return standard + custom
 
 
 # 本地筛查分：先在指标组内平均，再按组的相对重要性汇总。
@@ -397,6 +438,9 @@ def health_score(parsed: dict) -> int:
         if statuses:
             penalty = sum(_STATUS_PENALTY[s] for s in statuses) / len(statuses)
             group_scores.append((group["weight"], penalty))
+    custom_statuses = [item["status"] for item in _custom_items(parsed) if item["status"] != "none"]
+    if custom_statuses:
+        group_scores.append((10, sum(_STATUS_PENALTY[s] for s in custom_statuses) / len(custom_statuses)))
     if not group_scores:
         return 100
     covered_weight = sum(weight for weight, _ in group_scores)
@@ -410,11 +454,14 @@ def score_metadata(parsed: dict) -> dict:
     for key, value in parsed.items():
         if key in METRICS and isinstance(value, (int, float)) and metric_status(key, value, sex, parsed) != "none":
             covered.append(key)
+    custom_covered = [item for item in _custom_items(parsed) if item["status"] != "none"]
     groups = [{"name": name, "weight": data["weight"],
                "included": any(key in covered for key in data["keys"])}
               for name, data in SCORE_GROUPS.items()]
-    return {"score_type": "本地加权筛查参考分", "scorable_count": len(covered),
-            "scorable_metrics": covered, "score_groups": groups,
+    if custom_covered:
+        groups.append({"name": "报告自带参考范围项目", "weight": 10, "included": True})
+    return {"score_type": "本地加权筛查参考分", "scorable_count": len(covered) + len(custom_covered),
+            "scorable_metrics": covered + [item["name"] for item in custom_covered], "score_groups": groups,
             "score_note": "仅为便于跟踪的参考性筛查分，不是卫健委发布的临床评分，不用于诊断或预测疾病概率。不同体检项目覆盖度不同，跨次比较需结合所测项目。",
             "score_sources": REFERENCE_SOURCES}
 
@@ -430,5 +477,17 @@ def score_label(score: int) -> str:
 def scorable_count(parsed: dict) -> int:
     """已有可适用参考区间的指标数量，不含“仅已收录但尚无法判读”的指标。"""
     sex = parsed.get("sex", "unknown")
-    return sum(1 for k, v in parsed.items() if k in METRICS and isinstance(v, (int, float))
-               and metric_status(k, v, sex, parsed) != "none")
+    standard = sum(1 for k, v in parsed.items() if k in METRICS and isinstance(v, (int, float))
+                   and metric_status(k, v, sex, parsed) != "none")
+    return standard + sum(1 for item in _custom_items(parsed) if item["status"] != "none")
+
+
+def _custom_items(parsed):
+    result = []
+    for custom in parsed.get("_custom_metrics") or []:
+        if not isinstance(custom, dict) or not isinstance(custom.get("value"), (int, float)):
+            continue
+        status, label = _custom_reference_status(custom["value"], custom.get("reference"))
+        result.append({**custom, "status": status, "status_label": label,
+                       "reference_based": status != "none"})
+    return result
